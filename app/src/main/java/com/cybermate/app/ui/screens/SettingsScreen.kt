@@ -1,8 +1,9 @@
 package com.cybermate.app.ui.screens
 
-import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,12 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
@@ -39,11 +42,14 @@ import com.cybermate.app.model.API_PRESET_TEMPLATES
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.PersonaPreset
 import com.cybermate.app.model.UpdateSource
-import com.cybermate.app.ui.theme.CyberBg
+import com.cybermate.app.ui.theme.ChatBg
+import com.cybermate.app.ui.theme.ChatBorder
+import com.cybermate.app.ui.theme.ChatSurface
+import com.cybermate.app.ui.theme.ChatTextPrimary
+import com.cybermate.app.ui.theme.ChatTextSecondary
 import com.cybermate.app.ui.theme.CyberCyan
-import com.cybermate.app.ui.theme.CyberMuted
-import com.cybermate.app.ui.theme.CyberPurple
-import com.cybermate.app.ui.theme.CyberSurface
+import java.io.File
+import java.io.FileOutputStream
 
 @Composable
 fun SettingsScreen(
@@ -66,30 +72,31 @@ fun SettingsScreen(
     var updateRepo by remember(config) { mutableStateOf(config.updateRepo) }
 
     val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            onPickAvatarUri(uri.toString())
+            val savedPath = runCatching {
+                val dest = File(context.filesDir, "custom_avatar.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { output -> input.copyTo(output) }
+                }
+                dest.absolutePath
+            }.getOrNull()
+            onPickAvatarUri(savedPath ?: uri.toString())
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CyberBg)
+            .background(ChatBg)
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("API 与搭子设置", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CyberCyan)
+        Text("模型与 API", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ChatTextSecondary)
 
-        // 快速预设
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -100,17 +107,18 @@ fun SettingsScreen(
                         baseUrl = tpl.baseUrl
                         modelName = tpl.defaultModel
                     },
-                    label = { Text(tpl.name, fontSize = 12.sp) }
+                    label = { Text(tpl.name, fontSize = 12.sp, color = ChatTextPrimary) }
                 )
             }
         }
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = CyberSurface),
+            colors = CardDefaults.cardColors(containerColor = ChatSurface),
+            border = BorderStroke(1.dp, ChatBorder),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
@@ -136,6 +144,8 @@ fun SettingsScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = ChatTextPrimary, contentColor = ChatBg),
+                        shape = RoundedCornerShape(12.dp),
                         onClick = {
                             onSaveConfig(
                                 ApiConfig(baseUrl, apiKey, modelName, companionName, persona, customPrompt, updateSource, updateRepo)
@@ -145,13 +155,15 @@ fun SettingsScreen(
                     ) { Text("保存配置") }
 
                     OutlinedButton(
+                        border = BorderStroke(1.dp, ChatBorder),
+                        shape = RoundedCornerShape(12.dp),
                         onClick = {
                             val current = ApiConfig(baseUrl, apiKey, modelName, companionName, persona, customPrompt, updateSource, updateRepo)
                             onSaveConfig(current)
                             onTestConnection(current)
                         },
                         modifier = Modifier.weight(1f)
-                    ) { Text("测试连接") }
+                    ) { Text("测试连接", color = ChatTextPrimary) }
                 }
 
                 if (!testStatus.isNullOrBlank()) {
@@ -160,13 +172,15 @@ fun SettingsScreen(
             }
         }
 
+        Text("搭子形象与人设", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ChatTextSecondary)
+
         Card(
-            colors = CardDefaults.cardColors(containerColor = CyberSurface),
+            colors = CardDefaults.cardColors(containerColor = ChatSurface),
+            border = BorderStroke(1.dp, ChatBorder),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("赛博搭子形象与人设", fontWeight = FontWeight.Bold, color = CyberPurple)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = companionName,
                     onValueChange = { companionName = it },
@@ -184,7 +198,7 @@ fun SettingsScreen(
                             label = {
                                 Text(
                                     p.label,
-                                    color = if (persona == p) CyberCyan else CyberMuted,
+                                    color = if (persona == p) CyberCyan else ChatTextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -200,24 +214,33 @@ fun SettingsScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
-                        onClick = { imagePicker.launch(arrayOf("image/*")) },
+                        border = BorderStroke(1.dp, ChatBorder),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
                         modifier = Modifier.weight(1f)
-                    ) { Text("从相册导入头像") }
+                    ) { Text("从相册换头像", color = ChatTextPrimary) }
                     OutlinedButton(
+                        border = BorderStroke(1.dp, ChatBorder),
+                        shape = RoundedCornerShape(12.dp),
                         onClick = { onPickAvatarUri(null) },
                         modifier = Modifier.weight(1f)
-                    ) { Text("恢复默认立绘") }
+                    ) { Text("恢复默认立绘", color = ChatTextPrimary) }
                 }
             }
         }
 
+        Text("版本与在线更新", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ChatTextSecondary)
+
         Card(
-            colors = CardDefaults.cardColors(containerColor = CyberSurface),
+            colors = CardDefaults.cardColors(containerColor = ChatSurface),
+            border = BorderStroke(1.dp, ChatBorder),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("版本与在线更新 (当前 v${BuildConfig.VERSION_NAME})", fontWeight = FontWeight.Bold, color = CyberCyan)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("当前版本 v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.SemiBold, color = ChatTextPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -234,7 +257,7 @@ fun SettingsScreen(
                             label = {
                                 Text(
                                     src.label,
-                                    color = if (updateSource == src) CyberCyan else CyberMuted,
+                                    color = if (updateSource == src) CyberCyan else ChatTextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -249,6 +272,8 @@ fun SettingsScreen(
                     singleLine = true
                 )
                 Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = ChatTextPrimary, contentColor = ChatBg),
+                    shape = RoundedCornerShape(12.dp),
                     onClick = {
                         val current = ApiConfig(baseUrl, apiKey, modelName, companionName, persona, customPrompt, updateSource, updateRepo)
                         onSaveConfig(current)
@@ -261,22 +286,6 @@ fun SettingsScreen(
                 }
             }
         }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CyberSurface),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text("演进路线 (Phase 2 预告)", fontWeight = FontWeight.Bold, color = CyberCyan)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "当前 v0.1 已具备：OpenAI Tool Calling、联网抓网页、用户画像、长期记忆、定时/电量自动化与桌面小组件。\n" +
-                        "下一阶段将接入：无障碍跨 App 操控（读屏+点击）与通知栏感知（自动提取取件码/消费）。",
-                    fontSize = 12.sp,
-                    color = CyberMuted
-                )
-            }
-        }
+        Spacer(Modifier.height(16.dp))
     }
 }

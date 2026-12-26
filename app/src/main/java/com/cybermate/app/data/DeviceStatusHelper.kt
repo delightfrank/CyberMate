@@ -1,5 +1,6 @@
 package com.cybermate.app.data
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,7 +14,10 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.cybermate.app.MainActivity
+import com.cybermate.app.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,11 +79,24 @@ class DeviceStatusHelper(private val context: Context) {
         val launchIntent = pm.getLaunchIntentForPackage(matched.activityInfo.packageName)
             ?: return "找到应用「${matched.loadLabel(pm)}」，但无法直接启动"
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(launchIntent)
-        return "已为你打开「${matched.loadLabel(pm)}」"
+        return runCatching {
+            context.startActivity(launchIntent)
+            "已为你打开「${matched.loadLabel(pm)}」"
+        }.getOrElse { err ->
+            "无法打开「${matched.loadLabel(pm)}」(${err.message})，请到「权限中心」允许悬浮窗或后台弹出界面权限。"
+        }
     }
 
     fun sendNotification(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return
+        }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "cybermate_agent_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -102,7 +119,7 @@ class DeviceStatusHelper(private val context: Context) {
         )
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_cybermate)
             .setContentTitle(title.ifBlank { "CyberMate 提醒" })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -110,6 +127,8 @@ class DeviceStatusHelper(private val context: Context) {
             .setAutoCancel(true)
             .build()
 
-        nm.notify((System.currentTimeMillis() % 100000).toInt(), notification)
+        runCatching {
+            nm.notify((System.currentTimeMillis() % 100000).toInt(), notification)
+        }
     }
 }
