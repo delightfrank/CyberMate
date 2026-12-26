@@ -150,6 +150,8 @@ fun PermissionsScreen() {
                         }
                         "battery" -> PermissionHelper.requestIgnoreBatteryOptimization(context)
                         "install" -> PermissionHelper.openUnknownAppSourcesSettings(context)
+                        "accessibility" -> PermissionHelper.openAccessibilitySettings(context)
+                        "notif_listener" -> PermissionHelper.openNotificationListenerSettings(context)
                         "overlay" -> PermissionHelper.openOverlaySettings(context)
                     }
                 }

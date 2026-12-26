@@ -8,6 +8,7 @@ enum class TriggerType(val label: String) {
     INTERVAL_HOURS("每隔 N 小时"),
     BATTERY_LOW("低电量触发"),
     CHARGING_CONNECTED("插电充电触发"),
+    NOTIFICATION_RECEIVED("收到指定通知触发"),
     MANUAL("手动触发")
 }
 

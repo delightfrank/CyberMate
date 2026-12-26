@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">CyberMate</string>
     <string name="widget_description">赛博活体搭子桌面看板：实时显示状态、电量与吐槽气泡</string>
+    <string name="accessibility_service_label">CyberMate 跨应用助手</string>
+    <string name="accessibility_service_description">用于读取当前屏幕控件并协助执行点击、输入与滑动（已内置支付/转账/删除高危操作拦截与急停按钮）。</string>
+    <string name="notification_service_label">CyberMate 通知感知</string>
 </resources>

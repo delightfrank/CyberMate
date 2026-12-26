@@ -21,6 +21,8 @@
 # Android Components & WorkManager
 -keep class com.cybermate.app.automation.** { *; }
 -keep class com.cybermate.app.widget.** { *; }
+-keep class com.cybermate.app.accessibility.** { *; }
+-keep class com.cybermate.app.notification.** { *; }
 -keep class * extends androidx.work.Worker { *; }
 -keep class * extends androidx.work.CoroutineWorker { *; }
 
