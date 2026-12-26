@@ -16,6 +16,7 @@ import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.NotificationTag
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.PetMood
+import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
@@ -231,5 +232,62 @@ class CyberMateCoreTest {
         assertTrue(segments.any { it == MdSegment.Bold("确认") })
         assertTrue(segments.any { it == MdSegment.Code("run_skill") })
         assertTrue(segments.last() is MdSegment.Plain)
+    }
+
+    @Test
+    fun skillRepository_coldStartSeedsWithoutCrashAndPersists() {
+        val tempDir = File.createTempFile("skill_repo_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val skillsFile = File(tempDir, "custom_skills.json").apply { deleteOnExit() }
+
+        val repo = SkillRepository(skillsFile)
+        assertEquals(2, repo.skills.value.size)
+        assertTrue(skillsFile.exists())
+
+        val created = repo.createOrUpdateSkill(
+            name = "汇率速查",
+            description = "查美元兑人民币汇率",
+            type = SkillType.HTTP_TEMPLATE,
+            parametersSchema = "base",
+            content = "https://open.er-api.com/v6/latest/{{base}}"
+        )
+        assertEquals(1, created.version)
+
+        val updated = repo.createOrUpdateSkill(
+            name = "汇率速查",
+            description = "查实时汇率",
+            type = SkillType.HTTP_TEMPLATE,
+            parametersSchema = "base",
+            content = "https://open.er-api.com/v6/latest/{{base}}"
+        )
+        assertEquals(2, updated.version)
+
+        val reloaded = SkillRepository(skillsFile)
+        assertEquals(3, reloaded.skills.value.size)
+        assertTrue(reloaded.findByNameOrId("汇率速查")?.version == 2)
+    }
+
+    @Test
+    fun evolutionRepository_coldStartAndPersistence() {
+        val tempDir = File.createTempFile("evo_repo_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val playbookFile = File(tempDir, "playbook.json").apply { deleteOnExit() }
+
+        val repo = EvolutionRepository(playbookFile)
+        assertTrue(repo.lessons.value.isEmpty())
+
+        repo.addLesson(LessonCategory.STYLE_PREF, "结论优先", source = "user_feedback")
+        repo.addLesson(LessonCategory.STYLE_PREF, "结论优先", source = "user_feedback")
+        repo.addLesson(LessonCategory.PITFALL, "遇到广告先点跳过", source = "agent")
+
+        val reloaded = EvolutionRepository(playbookFile)
+        assertEquals(2, reloaded.lessons.value.size)
+        assertEquals(2, reloaded.lessons.value.first { it.content == "结论优先" }.hitCount)
     }
 }

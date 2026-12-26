@@ -11,13 +11,14 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 
-class SkillRepository(private val context: Context) {
+class SkillRepository(private val file: File) {
+    constructor(context: Context) : this(File(context.filesDir, "custom_skills.json"))
+
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
         encodeDefaults = true
     }
-    private val file = File(context.filesDir, "custom_skills.json")
 
     private val _skills = MutableStateFlow<List<CustomSkill>>(loadInitial())
     val skills: StateFlow<List<CustomSkill>> = _skills.asStateFlow()
@@ -25,7 +26,7 @@ class SkillRepository(private val context: Context) {
     private fun loadInitial(): List<CustomSkill> {
         if (!file.exists()) {
             val seeded = seedBuiltInSamples()
-            saveList(seeded)
+            persistToFile(seeded)
             return seeded
         }
         return runCatching {
@@ -65,12 +66,17 @@ class SkillRepository(private val context: Context) {
         )
     }
 
+    private fun persistToFile(list: List<CustomSkill>) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(json.encodeToString(list))
+        }
+    }
+
     @Synchronized
     private fun saveList(list: List<CustomSkill>) {
         _skills.value = list
-        runCatching {
-            file.writeText(json.encodeToString(list))
-        }
+        persistToFile(list)
     }
 
     @Synchronized
