@@ -10,6 +10,7 @@ import com.cybermate.app.model.PersonaPreset
 import com.cybermate.app.model.ThemeMode
 import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.UpdateSource
+import com.cybermate.app.security.SecretVault
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -29,6 +30,11 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_SKIN = stringPreferencesKey("theme_skin")
         val AUTO_SELF_EVOLVE = booleanPreferencesKey("auto_self_evolve")
+        val PRIVACY_MASK_ENABLED = booleanPreferencesKey("privacy_mask_enabled")
+        val ALLOW_AGENT_READ_SCREEN = booleanPreferencesKey("allow_agent_read_screen")
+        val ALLOW_AGENT_READ_CLIPBOARD = booleanPreferencesKey("allow_agent_read_clipboard")
+        val ALLOW_AGENT_READ_NOTIFICATIONS = booleanPreferencesKey("allow_agent_read_notifications")
+        val TTS_AUTO_SPEAK = booleanPreferencesKey("tts_auto_speak")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -42,7 +48,7 @@ class SettingsRepository(private val context: Context) {
         val themeSkin = runCatching { ThemeSkin.valueOf(themeSkinName) }.getOrDefault(ThemeSkin.CLASSIC_MINIMAL)
         ApiConfig(
             baseUrl = prefs[Keys.BASE_URL] ?: "https://api.deepseek.com/v1",
-            apiKey = prefs[Keys.API_KEY] ?: "",
+            apiKey = SecretVault.decrypt(prefs[Keys.API_KEY] ?: ""),
             modelName = prefs[Keys.MODEL_NAME] ?: "deepseek-chat",
             companionName = prefs[Keys.COMPANION_NAME] ?: "阿米娅·赛博搭子",
             personaPreset = preset,
@@ -51,7 +57,12 @@ class SettingsRepository(private val context: Context) {
             updateRepo = prefs[Keys.UPDATE_REPO] ?: updateSource.defaultRepo,
             themeMode = themeMode,
             themeSkin = themeSkin,
-            autoSelfEvolve = prefs[Keys.AUTO_SELF_EVOLVE] ?: true
+            autoSelfEvolve = prefs[Keys.AUTO_SELF_EVOLVE] ?: true,
+            privacyMaskEnabled = prefs[Keys.PRIVACY_MASK_ENABLED] ?: true,
+            allowAgentReadScreen = prefs[Keys.ALLOW_AGENT_READ_SCREEN] ?: true,
+            allowAgentReadClipboard = prefs[Keys.ALLOW_AGENT_READ_CLIPBOARD] ?: true,
+            allowAgentReadNotifications = prefs[Keys.ALLOW_AGENT_READ_NOTIFICATIONS] ?: true,
+            ttsAutoSpeak = prefs[Keys.TTS_AUTO_SPEAK] ?: false
         )
     }
 
@@ -60,7 +71,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveConfig(config: ApiConfig) {
         context.dataStore.edit { prefs ->
             prefs[Keys.BASE_URL] = config.baseUrl.trim().trimEnd('/')
-            prefs[Keys.API_KEY] = config.apiKey.trim()
+            prefs[Keys.API_KEY] = SecretVault.encrypt(config.apiKey.trim())
             prefs[Keys.MODEL_NAME] = config.modelName.trim()
             prefs[Keys.COMPANION_NAME] = config.companionName.trim().ifBlank { "阿米娅·赛博搭子" }
             prefs[Keys.PERSONA_PRESET] = config.personaPreset.name
@@ -70,6 +81,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.THEME_MODE] = config.themeMode.name
             prefs[Keys.THEME_SKIN] = config.themeSkin.name
             prefs[Keys.AUTO_SELF_EVOLVE] = config.autoSelfEvolve
+            prefs[Keys.PRIVACY_MASK_ENABLED] = config.privacyMaskEnabled
+            prefs[Keys.ALLOW_AGENT_READ_SCREEN] = config.allowAgentReadScreen
+            prefs[Keys.ALLOW_AGENT_READ_CLIPBOARD] = config.allowAgentReadClipboard
+            prefs[Keys.ALLOW_AGENT_READ_NOTIFICATIONS] = config.allowAgentReadNotifications
+            prefs[Keys.TTS_AUTO_SPEAK] = config.ttsAutoSpeak
         }
     }
 }

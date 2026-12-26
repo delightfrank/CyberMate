@@ -2,6 +2,7 @@ package com.cybermate.app.data
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -27,7 +28,9 @@ object PermissionHelper {
     fun checkAll(context: Context): List<PermissionItemStatus> {
         val notifGranted = isNotificationGranted(context)
         val batteryGranted = isIgnoringBatteryOptimizations(context)
+        val exactAlarmGranted = canScheduleExactAlarms(context)
         val installGranted = canRequestPackageInstalls(context)
+        val micGranted = isMicrophoneGranted(context)
         val overlayGranted = Settings.canDrawOverlays(context)
         val accessibilityGranted = isAccessibilityEnabled(context)
         val notifListenerGranted = isNotificationListenerEnabled(context)
@@ -48,6 +51,13 @@ object PermissionHelper {
                 isCritical = true
             ),
             PermissionItemStatus(
+                id = "exact_alarm",
+                title = "精准每日定时（闹钟权限）",
+                description = "允许按设定分钟（如 08:30）准点唤醒执行早报，不耗电常驻后台。",
+                isGranted = exactAlarmGranted,
+                isCritical = true
+            ),
+            PermissionItemStatus(
                 id = "install",
                 title = "应用内覆盖安装",
                 description = "允许从 Gitee / GitHub 检查更新后直接拉起安装器升级版本。",
@@ -55,16 +65,23 @@ object PermissionHelper {
                 isCritical = true
             ),
             PermissionItemStatus(
+                id = "microphone",
+                title = "麦克风语音输入",
+                description = "开启后可在聊天框点击🎤语音输入指令，仅在按下说话时按需唤醒。",
+                isGranted = micGranted,
+                isCritical = false
+            ),
+            PermissionItemStatus(
                 id = "accessibility",
                 title = "无障碍服务（跨 App 读屏与操控）",
-                description = "开启后搭子可读取当前屏幕并替你自动点击、输入和滑动（含支付/删除拦截）。",
+                description = "开启后搭子可读取非敏感界面并自动点击、输入和滑动（银行/支付界面默认禁止读取）。",
                 isGranted = accessibilityGranted,
                 isCritical = false
             ),
             PermissionItemStatus(
                 id = "notif_listener",
                 title = "通知使用权（通知栏感知）",
-                description = "开启后搭子可自动提取快递取件码、消费账单与消息摘要，并触发通知规则。",
+                description = "开启后搭子可提取快递取件码与账单摘要（已自动屏蔽敏感支付应用并支持脱敏）。",
                 isGranted = notifListenerGranted,
                 isCritical = false
             ),
@@ -76,6 +93,31 @@ object PermissionHelper {
                 isCritical = false
             )
         )
+    }
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return true
+        return am.canScheduleExactAlarms()
+    }
+
+    fun isMicrophoneGranted(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startSafely(context, intent) { openAppDetailsSettings(context) }
+        } else {
+            openAppDetailsSettings(context)
+        }
     }
 
     fun isNotificationGranted(context: Context): Boolean {

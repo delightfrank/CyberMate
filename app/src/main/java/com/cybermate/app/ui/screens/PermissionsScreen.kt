@@ -69,6 +69,15 @@ fun PermissionsScreen() {
         }
     }
 
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        items = PermissionHelper.checkAll(context)
+        if (!granted) {
+            PermissionHelper.openAppDetailsSettings(context)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -143,7 +152,9 @@ fun PermissionsScreen() {
                             }
                         }
                         "battery" -> PermissionHelper.requestIgnoreBatteryOptimization(context)
+                        "exact_alarm" -> PermissionHelper.openExactAlarmSettings(context)
                         "install" -> PermissionHelper.openUnknownAppSourcesSettings(context)
+                        "microphone" -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         "accessibility" -> PermissionHelper.openAccessibilitySettings(context)
                         "notif_listener" -> PermissionHelper.openNotificationListenerSettings(context)
                         "overlay" -> PermissionHelper.openOverlaySettings(context)

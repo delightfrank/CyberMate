@@ -1,8 +1,10 @@
 package com.cybermate.app.automation
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import com.cybermate.app.CyberMateApp
 import com.cybermate.app.model.TriggerType
 import com.cybermate.app.widget.CyberMateWidgetProvider
@@ -14,7 +16,15 @@ class DeviceEventReceiver : BroadcastReceiver() {
         app.petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
         CyberMateWidgetProvider.refreshAll(context)
 
-        val triggerType = when (intent.action) {
+        val action = intent.action ?: return
+        val isExactAlarmGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+        if (action == Intent.ACTION_BOOT_COMPLETED || isExactAlarmGranted) {
+            app.scheduler.rescheduleAllEnabled(app.automationRepository.rules.value)
+            return
+        }
+
+        val triggerType = when (action) {
             Intent.ACTION_POWER_CONNECTED -> TriggerType.CHARGING_CONNECTED
             Intent.ACTION_BATTERY_LOW -> TriggerType.BATTERY_LOW
             else -> null

@@ -49,7 +49,12 @@ data class ApiConfig(
     val updateRepo: String = UpdateSource.GITEE.defaultRepo,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val themeSkin: ThemeSkin = ThemeSkin.CLASSIC_MINIMAL,
-    val autoSelfEvolve: Boolean = true
+    val autoSelfEvolve: Boolean = true,
+    val privacyMaskEnabled: Boolean = true,
+    val allowAgentReadScreen: Boolean = true,
+    val allowAgentReadClipboard: Boolean = true,
+    val allowAgentReadNotifications: Boolean = true,
+    val ttsAutoSpeak: Boolean = false
 )
 
 data class ApiPresetTemplate(

@@ -70,6 +70,13 @@ class MemoryRepository(private val context: Context) {
         return updated
     }
 
+    fun clearAll() {
+        _memories.value = emptyList()
+        _profile.value = UserProfile()
+        if (memoryFile.exists()) memoryFile.delete()
+        if (profileFile.exists()) profileFile.delete()
+    }
+
     fun buildContextBlock(): String {
         return formatContextBlock(_profile.value, _memories.value)
     }

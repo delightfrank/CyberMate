@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.cybermate.app.security.PrivacyGuard
 
 class CyberMateAccessibilityService : AccessibilityService() {
 
@@ -47,6 +48,11 @@ class CyberMateAccessibilityService : AccessibilityService() {
             ?: return "无法获取当前屏幕内容，请确认屏幕处于亮屏解锁状态。" to "none"
 
         val pkg = root.packageName?.toString().orEmpty().ifBlank { "unknown" }
+        if (PrivacyGuard.isSensitivePackage(pkg)) {
+            lastCapturedNodes = emptyList()
+            lastPackageName = pkg
+            return "安全隐私保护：当前界面属于银行/支付/密码类敏感应用 ($pkg)，已禁止读屏与数据上传。" to "blocked:$pkg"
+        }
         val appLabel = runCatching {
             val ai = packageManager.getApplicationInfo(pkg, 0)
             packageManager.getApplicationLabel(ai).toString()

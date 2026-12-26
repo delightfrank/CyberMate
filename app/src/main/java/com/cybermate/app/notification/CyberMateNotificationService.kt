@@ -5,13 +5,14 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.cybermate.app.CyberMateApp
 import com.cybermate.app.model.TriggerType
+import com.cybermate.app.security.PrivacyGuard
 
 class CyberMateNotificationService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
-        if (pkg == packageName || sbn.isOngoing) return
+        if (pkg == packageName || sbn.isOngoing || PrivacyGuard.isSensitivePackage(pkg)) return
 
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
