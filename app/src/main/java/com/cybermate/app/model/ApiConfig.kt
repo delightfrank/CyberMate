@@ -25,6 +25,18 @@ enum class UpdateSource(val label: String, val defaultRepo: String) {
     GITHUB("GitHub", "delightfrank/CyberMate")
 }
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("日间浅色"),
+    DARK("夜间深色")
+}
+
+enum class ThemeSkin(val label: String, val subtitle: String) {
+    CLASSIC_MINIMAL("极简经典", "ChatGPT 风格的克制黑白灰，高对比清晰排版"),
+    OCEAN_CYAN("深海青岚", "清透青蓝点缀与柔和雾面层次，轻量赛博感"),
+    WARM_PAPER("暖纸书墨", "温润护眼纸调与琥珀点缀，适合长时间阅读")
+}
+
 @Serializable
 data class ApiConfig(
     val baseUrl: String = "https://api.deepseek.com/v1",
@@ -34,7 +46,9 @@ data class ApiConfig(
     val personaPreset: PersonaPreset = PersonaPreset.TACTICAL_BUNNY,
     val customSystemPrompt: String = "",
     val updateSource: UpdateSource = UpdateSource.GITEE,
-    val updateRepo: String = UpdateSource.GITEE.defaultRepo
+    val updateRepo: String = UpdateSource.GITEE.defaultRepo,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeSkin: ThemeSkin = ThemeSkin.CLASSIC_MINIMAL
 )
 
 data class ApiPresetTemplate(

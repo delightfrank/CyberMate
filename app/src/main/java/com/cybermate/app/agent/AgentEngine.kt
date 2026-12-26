@@ -5,15 +5,20 @@ import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.accessibility.FloatingStopOverlay
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.DeviceStatusHelper
+import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.SettingsRepository
+import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.ToolExecutionLog
 import com.cybermate.app.widget.CyberMateWidgetProvider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -23,12 +28,16 @@ class AgentEngine(
     private val memoryRepository: MemoryRepository,
     private val petRepository: PetRepository,
     private val chatRepository: ChatRepository,
+    private val skillRepository: SkillRepository,
+    private val evolutionRepository: EvolutionRepository,
     private val deviceHelper: DeviceStatusHelper,
     private val openAiClient: OpenAiClient,
     private val toolRegistry: ToolRegistry,
     private val floatingStopOverlay: FloatingStopOverlay
 ) {
     private val emergencyStopRequested = AtomicBoolean(false)
+    private val _liveProgress = MutableStateFlow<String?>(null)
+    val liveProgress: StateFlow<String?> = _liveProgress.asStateFlow()
 
     fun requestEmergencyStop() {
         emergencyStopRequested.set(true)
@@ -73,6 +82,7 @@ class AgentEngine(
         val executedLogs = mutableListOf<ToolExecutionLog>()
 
         petRepository.setWorking("正在思考并规划行动...")
+        _liveProgress.value = "正在理解意图并规划行动..."
         CyberMateWidgetProvider.refreshAll(context)
         emergencyStopRequested.set(false)
 
@@ -116,9 +126,11 @@ class AgentEngine(
                         return buildStoppedResult(executedLogs)
                     }
                     val toolName = call.function.name
-                    petRepository.setWorking("第 $step/$maxSteps 步 · $toolName")
+                    val progressText = "第 $step/$maxSteps 步 · $toolName"
+                    petRepository.setWorking(progressText)
+                    _liveProgress.value = progressText
                     if (toolName in ToolRegistry.GUI_TOOL_NAMES || toolName == "open_app" || toolName == "open_url") {
-                        floatingStopOverlay.showOrUpdate("第 $step/$maxSteps 步 · $toolName") {
+                        floatingStopOverlay.showOrUpdate(progressText) {
                             requestEmergencyStop()
                         }
                     }
@@ -182,6 +194,7 @@ class AgentEngine(
             CyberMateWidgetProvider.refreshAll(context)
             return Result.failure(e)
         } finally {
+            _liveProgress.value = null
             floatingStopOverlay.hide()
         }
     }
@@ -203,6 +216,8 @@ class AgentEngine(
     private fun buildSystemPrompt(config: ApiConfig, isAutonomous: Boolean): String {
         val snap = deviceHelper.getSnapshot()
         val memoryContext = memoryRepository.buildContextBlock()
+        val playbookContext = evolutionRepository.buildPlaybookContext()
+        val skillsSummary = skillRepository.buildSkillsSummary()
         val modeHint = if (isAutonomous) {
             "当前处于【后台自动化规则执行模式】，请直接完成任务并按需调用 send_notification 通知用户。"
         } else {
@@ -219,7 +234,7 @@ class AgentEngine(
             appendLine(modeHint)
             appendLine()
             appendLine("【智能规划与执行准则】")
-            appendLine("1. 优先快轨道：能通过 fetch_webpage / http_request / get_recent_notifications / get_device_status / set_media_volume / save_memory 直接解决的，不要盲目切去点屏幕。")
+            appendLine("1. 优先快轨道：能通过 run_skill / fetch_webpage / http_request / get_recent_notifications / get_device_status / set_media_volume / save_memory 直接解决的，不要盲目切去点屏幕。")
             appendLine("2. 跨 App 操控闭环（Observe → Act → Verify）：")
             appendLine("   - 启动应用调用 open_app（已内置 B站/微信/小红书/网易云/高德等常用别名）；若找不到先调 list_installed_apps 核对真实名称。")
             appendLine("   - 每次 open_app / click_node / input_text / swipe_screen 后系统都会自动附带 [最新屏幕状态]（含 #id 编号、控件类型、[可点]/[可输入]、id 与坐标），无需再多余调用 read_screen。")
@@ -228,11 +243,20 @@ class AgentEngine(
             appendLine("   - 如果连续 2 次提示界面无明显变化，换用其他 #id、swipe_screen 滑动或 tap_screen(x, y)，不要原地死循环。")
             appendLine("3. 安全与诚实原则：遇到支付/转账/删除等高危拦截时立刻停止并请用户亲自确认；严禁凭空编造未在屏幕或工具结果中看到的结果。")
             appendLine("4. 记忆与自动化：发现新的长期习惯/偏好时调用 save_memory / update_user_profile；用户要求定时/事件/收到指定通知时做什么，调用 create_automation_rule。")
+            appendLine("5. 自适应与自我进化（Playbook）：总结出有效的 App 操作技巧（ACTION_TIP）、避坑经验（PITFALL）或用户偏好（STYLE_PREF）时，调用 learn_experience 沉淀到经验库；下一次任务须优先遵守经验库中的规则。")
+            appendLine("6. 自我开发功能（Skills 工坊）：当用户希望你「自己做一个新功能/写一个脚本模板/记住一套工作流」或优化已有技能时，主动调用 create_skill 或 update_skill 将其沉淀到技能工坊，并用 run_skill 验证执行效果。")
             appendLine()
             appendLine("【当前手机状态】")
             appendLine("- 时间: ${snap.currentTimeText}")
             appendLine("- 电量: ${snap.batteryPct}% (${if (snap.isCharging) "充电中" else "未充电"})")
             appendLine("- Wi-Fi: ${if (snap.isWifiConnected) "已连接" else "未连接"} | 媒体音量: ${snap.mediaVolumePct}%")
+            appendLine()
+            if (playbookContext.isNotBlank()) {
+                appendLine(playbookContext)
+                appendLine()
+            }
+            appendLine("【技能工坊已安装技能（可通过 run_skill 调用）】")
+            appendLine(skillsSummary)
             appendLine()
             appendLine(memoryContext)
         }

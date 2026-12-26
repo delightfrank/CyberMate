@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -70,20 +71,15 @@ import com.cybermate.app.CyberMateApp
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AutomationRule
+import com.cybermate.app.model.ThemeMode
 import com.cybermate.app.ui.components.CyberPetAvatar
 import com.cybermate.app.ui.screens.AutomationScreen
 import com.cybermate.app.ui.screens.ChatScreen
 import com.cybermate.app.ui.screens.PermissionsScreen
 import com.cybermate.app.ui.screens.ProfileScreen
 import com.cybermate.app.ui.screens.SettingsScreen
-import com.cybermate.app.ui.theme.ChatBg
-import com.cybermate.app.ui.theme.ChatBorder
-import com.cybermate.app.ui.theme.ChatSurface
-import com.cybermate.app.ui.theme.ChatSurfaceElevated
-import com.cybermate.app.ui.theme.ChatTextPrimary
-import com.cybermate.app.ui.theme.ChatTextSecondary
-import com.cybermate.app.ui.theme.CyberAmber
-import com.cybermate.app.ui.theme.CyberCyan
+import com.cybermate.app.ui.screens.SkillsScreen
+import com.cybermate.app.ui.theme.AppTheme
 import com.cybermate.app.update.ReleaseInfo
 import com.cybermate.app.widget.CyberMateWidgetProvider
 import kotlinx.coroutines.launch
@@ -112,7 +108,11 @@ fun MainScreen(app: CyberMateApp) {
     val notifications by app.notificationRepository.notifications.collectAsState()
     val profile by app.memoryRepository.profile.collectAsState()
     val memories by app.memoryRepository.memories.collectAsState()
+    val skills by app.skillRepository.skills.collectAsState()
+    val lessons by app.evolutionRepository.lessons.collectAsState()
+    val liveProgress by app.agentEngine.liveProgress.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = ApiConfig())
+    val colors = AppTheme.colors
 
     var isSending by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf<String?>(null) }
@@ -139,17 +139,31 @@ fun MainScreen(app: CyberMateApp) {
     val navItems = listOf(
         DrawerNavItem(0, "对话", Icons.Default.Home),
         DrawerNavItem(1, "自动化规则", Icons.Default.Star),
-        DrawerNavItem(2, "画像与记忆", Icons.Default.Person),
-        DrawerNavItem(3, "权限中心", Icons.Default.Lock),
-        DrawerNavItem(4, "设置与更新", Icons.Default.Settings)
+        DrawerNavItem(2, "技能与进化", Icons.Default.Build),
+        DrawerNavItem(3, "画像与记忆", Icons.Default.Person),
+        DrawerNavItem(4, "权限中心", Icons.Default.Lock),
+        DrawerNavItem(5, "设置与更新", Icons.Default.Settings)
     )
+
+    fun dispatchChatPrompt(text: String) {
+        selectedTab = 0
+        chatError = null
+        isSending = true
+        scope.launch {
+            val res = app.agentEngine.sendUserMessage(text)
+            if (res.isFailure) {
+                chatError = res.exceptionOrNull()?.message ?: "发送失败"
+            }
+            isSending = false
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = ChatSurface,
-                drawerContentColor = ChatTextPrimary,
+                drawerContainerColor = colors.surface,
+                drawerContentColor = colors.textPrimary,
                 modifier = Modifier.width(290.dp)
             ) {
                 Column(
@@ -177,17 +191,17 @@ fun MainScreen(app: CyberMateApp) {
                                 text = petState.name,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = ChatTextPrimary
+                                color = colors.textPrimary
                             )
                             Text(
                                 text = "Lv.${petState.level} · ${petState.mood.label} · ${deviceSnapshot.batteryPct}%",
                                 fontSize = 12.sp,
-                                color = ChatTextSecondary
+                                color = colors.textSecondary
                             )
                         }
                     }
 
-                    HorizontalDivider(color = ChatBorder, modifier = Modifier.padding(vertical = 10.dp))
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 10.dp))
 
                     navItems.forEach { item ->
                         NavigationDrawerItem(
@@ -204,28 +218,40 @@ fun MainScreen(app: CyberMateApp) {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(item.label, fontSize = 14.sp)
-                                    if (item.index == 3 && missingPermCount > 0) {
+                                    if (item.index == 4 && missingPermCount > 0) {
                                         Surface(
-                                            color = CyberAmber.copy(alpha = 0.2f),
+                                            color = colors.amber.copy(alpha = 0.2f),
                                             shape = RoundedCornerShape(50)
                                         ) {
                                             Text(
                                                 text = "$missingPermCount 待开启",
                                                 fontSize = 11.sp,
-                                                color = CyberAmber,
+                                                color = colors.amber,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (item.index == 2) {
+                                        Surface(
+                                            color = colors.cyan.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = "${skills.size}技能",
+                                                fontSize = 10.sp,
+                                                color = colors.cyan,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
                                 }
                             },
                             colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = ChatSurfaceElevated,
+                                selectedContainerColor = colors.surfaceElevated,
                                 unselectedContainerColor = Color.Transparent,
-                                selectedIconColor = ChatTextPrimary,
-                                unselectedIconColor = ChatTextSecondary,
-                                selectedTextColor = ChatTextPrimary,
-                                unselectedTextColor = ChatTextSecondary
+                                selectedIconColor = colors.textPrimary,
+                                unselectedIconColor = colors.textSecondary,
+                                selectedTextColor = colors.textPrimary,
+                                unselectedTextColor = colors.textSecondary
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.padding(vertical = 2.dp)
@@ -233,18 +259,56 @@ fun MainScreen(app: CyberMateApp) {
                     }
 
                     Spacer(Modifier.weight(1f))
-                    HorizontalDivider(color = ChatBorder, modifier = Modifier.padding(vertical = 10.dp))
+
+                    // 日/夜/跟随系统快捷切换胶囊
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = config.themeMode == mode
+                            Surface(
+                                color = if (selected) colors.surfaceElevated else Color.Transparent,
+                                border = BorderStroke(1.dp, if (selected) colors.cyan else colors.border),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        scope.launch {
+                                            app.settingsRepository.saveConfig(config.copy(themeMode = mode))
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = when (mode) {
+                                        ThemeMode.SYSTEM -> "系统"
+                                        ThemeMode.LIGHT -> "☀️日间"
+                                        ThemeMode.DARK -> "🌙夜间"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) colors.cyan else colors.textSecondary,
+                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
                     Text(
-                        text = "CyberMate v${BuildConfig.VERSION_NAME}",
+                        text = "CyberMate v${BuildConfig.VERSION_NAME} · ${config.themeSkin.label}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = ChatTextPrimary,
+                        color = colors.textPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp)
                     )
                     Text(
                         text = "模型：${config.modelName}",
                         fontSize = 11.sp,
-                        color = ChatTextSecondary,
+                        color = colors.textSecondary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                     )
                 }
@@ -252,14 +316,14 @@ fun MainScreen(app: CyberMateApp) {
         }
     ) {
         Scaffold(
-            containerColor = ChatBg,
+            containerColor = colors.bg,
             topBar = {
                 CenterAlignedTopAppBar(
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = ChatBg,
-                        titleContentColor = ChatTextPrimary,
-                        navigationIconContentColor = ChatTextPrimary,
-                        actionIconContentColor = ChatTextPrimary
+                        containerColor = colors.bg,
+                        titleContentColor = colors.textPrimary,
+                        navigationIconContentColor = colors.textPrimary,
+                        actionIconContentColor = colors.textPrimary
                     ),
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
@@ -269,8 +333,8 @@ fun MainScreen(app: CyberMateApp) {
                     title = {
                         when (selectedTab) {
                             0 -> Surface(
-                                color = ChatSurface,
-                                border = BorderStroke(1.dp, ChatBorder),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.border),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.clickable { showPetPanel = !showPetPanel }
                             ) {
@@ -282,20 +346,21 @@ fun MainScreen(app: CyberMateApp) {
                                         text = "${petState.mood.emoji} ${petState.name}",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = ChatTextPrimary
+                                        color = colors.textPrimary
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
                                         imageVector = if (showPetPanel) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                                         contentDescription = "切换搭子面板",
-                                        tint = ChatTextSecondary,
+                                        tint = colors.textSecondary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
                             1 -> Text("自动化规则", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            2 -> Text("画像与记忆", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            3 -> Text("权限中心", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            2 -> Text("技能与进化", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            3 -> Text("画像与记忆", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            4 -> Text("权限中心", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             else -> Text("设置与更新", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         }
                     },
@@ -316,21 +381,21 @@ fun MainScreen(app: CyberMateApp) {
                         deviceSnapshot = deviceSnapshot,
                         messages = messages,
                         isSending = isSending,
+                        liveProgress = liveProgress,
                         errorText = chatError,
                         showPetPanel = showPetPanel,
-                        onSend = { text ->
-                            chatError = null
-                            isSending = true
-                            scope.launch {
-                                val res = app.agentEngine.sendUserMessage(text)
-                                if (res.isFailure) {
-                                    chatError = res.exceptionOrNull()?.message ?: "发送失败"
-                                }
-                                isSending = false
-                            }
-                        },
+                        onSend = ::dispatchChatPrompt,
                         onStop = {
                             app.agentEngine.requestEmergencyStop()
+                        },
+                        onCopyText = { text ->
+                            app.deviceHelper.setClipboardText(text)
+                        },
+                        onPositiveFeedback = {
+                            app.petRepository.addExp(5, completedTask = false)
+                        },
+                        onNegativeFeedback = { cat, correction ->
+                            app.evolutionRepository.addLesson(cat, correction, source = "user_feedback")
                         }
                     )
                     1 -> AutomationScreen(
@@ -360,7 +425,20 @@ fun MainScreen(app: CyberMateApp) {
                         },
                         onClearNotifications = { app.notificationRepository.clear() }
                     )
-                    2 -> ProfileScreen(
+                    2 -> SkillsScreen(
+                        skills = skills,
+                        lessons = lessons,
+                        onCreateSkill = { name, desc, type, schema, content ->
+                            app.skillRepository.createOrUpdateSkill(name, desc, type, schema, content)
+                        },
+                        onDeleteSkill = { id -> app.skillRepository.deleteSkill(id) },
+                        onRunSkillInChat = ::dispatchChatPrompt,
+                        onAddLesson = { cat, content ->
+                            app.evolutionRepository.addLesson(cat, content, source = "user_feedback")
+                        },
+                        onDeleteLesson = { id -> app.evolutionRepository.deleteLesson(id) }
+                    )
+                    3 -> ProfileScreen(
                         profile = profile,
                         memories = memories,
                         onSaveProfile = { updated ->
@@ -373,11 +451,16 @@ fun MainScreen(app: CyberMateApp) {
                             app.memoryRepository.deleteMemory(id)
                         }
                     )
-                    3 -> PermissionsScreen()
+                    4 -> PermissionsScreen()
                     else -> SettingsScreen(
                         config = config,
                         testStatus = testStatus,
                         updateStatus = updateStatus,
+                        onThemeChange = { mode, skin ->
+                            scope.launch {
+                                app.settingsRepository.saveConfig(config.copy(themeMode = mode, themeSkin = skin))
+                            }
+                        },
                         onSaveConfig = { newCfg ->
                             scope.launch {
                                 app.settingsRepository.saveConfig(newCfg)
@@ -430,27 +513,27 @@ fun MainScreen(app: CyberMateApp) {
 
     availableRelease?.let { release ->
         AlertDialog(
-            containerColor = ChatSurface,
+            containerColor = colors.surface,
             onDismissRequest = { if (downloadProgress == null) availableRelease = null },
-            title = { Text("发现新版本 v${release.versionName}", color = ChatTextPrimary) },
+            title = { Text("发现新版本 v${release.versionName}", color = colors.textPrimary) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(release.changelog, color = ChatTextSecondary, fontSize = 13.sp)
+                    Text(release.changelog, color = colors.textSecondary, fontSize = 13.sp)
                     downloadProgress?.let { prog ->
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(
                             progress = { prog },
                             modifier = Modifier.fillMaxWidth(),
-                            color = CyberCyan
+                            color = colors.cyan
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text("正在下载安装包 ${(prog * 100).toInt()}%...", color = ChatTextPrimary, fontSize = 12.sp)
+                        Text("正在下载安装包 ${(prog * 100).toInt()}%...", color = colors.textPrimary, fontSize = 12.sp)
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = ChatTextPrimary, contentColor = ChatBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     enabled = downloadProgress == null,
                     onClick = {
                         downloadProgress = 0f
@@ -481,7 +564,7 @@ fun MainScreen(app: CyberMateApp) {
                 TextButton(
                     enabled = downloadProgress == null,
                     onClick = { availableRelease = null }
-                ) { Text("稍后再说", color = ChatTextSecondary) }
+                ) { Text("稍后再说", color = colors.textSecondary) }
             }
         )
     }
