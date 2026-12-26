@@ -1,5 +1,7 @@
 package com.cybermate.app.agent
 
+import android.content.Context
+import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.accessibility.FloatingStopOverlay
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.DeviceStatusHelper
@@ -11,7 +13,6 @@ import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.ToolExecutionLog
 import com.cybermate.app.widget.CyberMateWidgetProvider
-import android.content.Context
 import kotlinx.coroutines.delay
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,6 +34,7 @@ class AgentEngine(
         emergencyStopRequested.set(true)
         floatingStopOverlay.hide()
     }
+
     suspend fun sendUserMessage(userText: String): Result<ChatMessage> {
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -75,11 +77,14 @@ class AgentEngine(
         emergencyStopRequested.set(false)
 
         try {
-            repeat(12) {
+            val maxSteps = 16
+            for (step in 1..maxSteps) {
                 if (emergencyStopRequested.get()) {
-                    return@runReActLoop buildStoppedResult(executedLogs)
+                    return buildStoppedResult(executedLogs)
                 }
-                val res = openAiClient.chatCompletion(config, workingMessages, tools)
+
+                val compactedMessages = compressStaleScreenSnapshots(workingMessages, keepLatest = 2)
+                val res = openAiClient.chatCompletion(config, compactedMessages, tools)
                 if (res.isFailure) {
                     val snap = deviceHelper.getSnapshot()
                     petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
@@ -108,21 +113,42 @@ class AgentEngine(
                 workingMessages.add(assistantDto)
                 for (call in toolCalls) {
                     if (emergencyStopRequested.get()) {
-                        return@runReActLoop buildStoppedResult(executedLogs)
+                        return buildStoppedResult(executedLogs)
                     }
-                    petRepository.setWorking("正在执行: ${call.function.name}...")
-                    if (call.function.name in ToolRegistry.GUI_TOOL_NAMES || call.function.name == "open_app") {
-                        floatingStopOverlay.showOrUpdate("执行: ${call.function.name}") {
+                    val toolName = call.function.name
+                    petRepository.setWorking("第 $step/$maxSteps 步 · $toolName")
+                    if (toolName in ToolRegistry.GUI_TOOL_NAMES || toolName == "open_app" || toolName == "open_url") {
+                        floatingStopOverlay.showOrUpdate("第 $step/$maxSteps 步 · $toolName") {
                             requestEmergencyStop()
                         }
                     }
-                    val resultText = toolRegistry.execute(call.function.name, call.function.arguments)
-                    if (call.function.name in ToolRegistry.GUI_TOOL_NAMES && call.function.name != "read_screen") {
-                        delay(700)
+
+                    val a11yBefore = if (toolName in ToolRegistry.AUTO_OBSERVE_TOOLS) {
+                        CyberMateAccessibilityService.instance?.captureScreenWithFingerprint()?.second
+                    } else null
+
+                    var resultText = toolRegistry.execute(toolName, call.function.arguments)
+
+                    if (toolName in ToolRegistry.AUTO_OBSERVE_TOOLS && !resultText.startsWith("安全护栏拦截")) {
+                        val waitMs = when (toolName) {
+                            "open_app", "open_url" -> 1600L
+                            "wait_seconds" -> 200L
+                            else -> 850L
+                        }
+                        delay(waitMs)
+                        val service = CyberMateAccessibilityService.instance
+                        if (service != null) {
+                            val (screenSummary, afterFp) = service.captureScreenWithFingerprint()
+                            val changedHint = if (a11yBefore != null && a11yBefore == afterFp && toolName != "wait_seconds") {
+                                "\n⚠️ 提示：操作后界面无明显变化，可能未点中、被弹窗遮挡或需要滑动，请换用其他 #id 或坐标。"
+                            } else ""
+                            resultText = "$resultText$changedHint\n\n[最新屏幕状态]\n$screenSummary"
+                        }
                     }
+
                     executedLogs.add(
                         ToolExecutionLog(
-                            toolName = call.function.name,
+                            toolName = toolName,
                             arguments = call.function.arguments,
                             result = resultText
                         )
@@ -131,7 +157,7 @@ class AgentEngine(
                         OpenAiMessageDto(
                             role = "tool",
                             toolCallId = call.id,
-                            name = call.function.name,
+                            name = toolName,
                             content = resultText
                         )
                     )
@@ -146,7 +172,7 @@ class AgentEngine(
                 ChatMessage(
                     id = UUID.randomUUID().toString(),
                     role = "assistant",
-                    content = "已完成多步工具调用。",
+                    content = "已达到单轮最大执行步数（16步），请查看已执行步骤或继续下达下一步指示。",
                     toolLogs = executedLogs
                 )
             )
@@ -168,7 +194,7 @@ class AgentEngine(
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = "assistant",
-                content = "⏹️ 已收到急停指令，操作已安全中止并交还给你接管。",
+                content = "⏹️ 已收到停止指令，操作已安全中止并交还给你接管。",
                 toolLogs = executedLogs
             )
         )
@@ -191,10 +217,17 @@ class AgentEngine(
             }
             appendLine()
             appendLine(modeHint)
-            appendLine("当发现用户新的长期偏好、作息、重要事实时，请主动调用 save_memory 或 update_user_profile 更新画像。")
-            appendLine("当用户用自然语言要求“每天几点/每隔几小时/低电量/充电时/收到某通知时做什么”，请调用 create_automation_rule 创建规则。")
-            appendLine("跨应用操作指南：需要替用户操作其他 App 时，请先调用 open_app 打开应用，再调用 read_screen 读取屏幕控件与坐标，然后按需调用 click_text / input_text / swipe_screen / tap_screen / global_action 逐步操作；若被安全护栏拦截（如支付/转账/删除），请立刻向用户说明并请用户亲自完成。")
-            appendLine("查询快递取件码、验证码、消费记录或消息摘要时，可调用 get_recent_notifications。")
+            appendLine()
+            appendLine("【智能规划与执行准则】")
+            appendLine("1. 优先快轨道：能通过 fetch_webpage / http_request / get_recent_notifications / get_device_status / set_media_volume / save_memory 直接解决的，不要盲目切去点屏幕。")
+            appendLine("2. 跨 App 操控闭环（Observe → Act → Verify）：")
+            appendLine("   - 启动应用调用 open_app（已内置 B站/微信/小红书/网易云/高德等常用别名）；若找不到先调 list_installed_apps 核对真实名称。")
+            appendLine("   - 每次 open_app / click_node / input_text / swipe_screen 后系统都会自动附带 [最新屏幕状态]（含 #id 编号、控件类型、[可点]/[可输入]、id 与坐标），无需再多余调用 read_screen。")
+            appendLine("   - 点击控件优先用 click_node(node_id)，比按文字更准确；输入搜索词优先用 input_text(text=..., node_id=..., submit=true) 一步输入并自动回车搜索。")
+            appendLine("   - 遇到开屏广告、更新提示或权限引导弹窗时，优先点击「跳过 / 关闭 / 暂不 / 取消」。")
+            appendLine("   - 如果连续 2 次提示界面无明显变化，换用其他 #id、swipe_screen 滑动或 tap_screen(x, y)，不要原地死循环。")
+            appendLine("3. 安全与诚实原则：遇到支付/转账/删除等高危拦截时立刻停止并请用户亲自确认；严禁凭空编造未在屏幕或工具结果中看到的结果。")
+            appendLine("4. 记忆与自动化：发现新的长期习惯/偏好时调用 save_memory / update_user_profile；用户要求定时/事件/收到指定通知时做什么，调用 create_automation_rule。")
             appendLine()
             appendLine("【当前手机状态】")
             appendLine("- 时间: ${snap.currentTimeText}")
@@ -202,6 +235,39 @@ class AgentEngine(
             appendLine("- Wi-Fi: ${if (snap.isWifiConnected) "已连接" else "未连接"} | 媒体音量: ${snap.mediaVolumePct}%")
             appendLine()
             appendLine(memoryContext)
+        }
+    }
+
+    companion object {
+        fun compressStaleScreenSnapshots(
+            messages: List<OpenAiMessageDto>,
+            keepLatest: Int = 2
+        ): List<OpenAiMessageDto> {
+            val screenMarker = "[最新屏幕状态]"
+            val screenIndices = messages.mapIndexedNotNull { idx, msg ->
+                val text = msg.content.orEmpty()
+                if (msg.role == "tool" && (text.contains(screenMarker) || text.startsWith("当前应用:"))) {
+                    idx
+                } else {
+                    null
+                }
+            }
+            if (screenIndices.size <= keepLatest) return messages
+            val staleSet = screenIndices.dropLast(keepLatest).toSet()
+            return messages.mapIndexed { idx, msg ->
+                if (idx !in staleSet) {
+                    msg
+                } else {
+                    val original = msg.content.orEmpty()
+                    val prefix = original.substringBefore(screenMarker).trim()
+                    val collapsed = if (prefix.isNotEmpty() && !original.startsWith("当前应用:")) {
+                        "$prefix\n[历史屏幕快照已折叠以节省上下文]"
+                    } else {
+                        "[历史屏幕快照已折叠以节省上下文]"
+                    }
+                    msg.copy(content = collapsed)
+                }
+            }
         }
     }
 }

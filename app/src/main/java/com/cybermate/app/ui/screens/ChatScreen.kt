@@ -72,7 +72,8 @@ fun ChatScreen(
     isSending: Boolean,
     errorText: String?,
     showPetPanel: Boolean,
-    onSend: (String) -> Unit
+    onSend: (String) -> Unit,
+    onStop: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -239,25 +240,38 @@ fun ChatScreen(
                 val canSend = !isSending && input.isNotBlank()
                 Surface(
                     shape = CircleShape,
-                    color = if (canSend) Color.White else Color(0xFF4A4A4A),
+                    color = if (isSending || canSend) Color.White else Color(0xFF4A4A4A),
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = canSend) {
-                            val text = input.trim()
-                            if (text.isNotEmpty()) {
-                                input = ""
-                                onSend(text)
+                        .clickable(enabled = isSending || canSend) {
+                            if (isSending) {
+                                onStop()
+                            } else {
+                                val text = input.trim()
+                                if (text.isNotEmpty()) {
+                                    input = ""
+                                    onSend(text)
+                                }
                             }
                         }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "发送",
-                            tint = if (canSend) ChatBg else ChatTextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (isSending) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(ChatBg)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "发送",
+                                tint = if (canSend) ChatBg else ChatTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

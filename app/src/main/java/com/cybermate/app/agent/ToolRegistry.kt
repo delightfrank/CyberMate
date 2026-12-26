@@ -14,10 +14,12 @@ import com.cybermate.app.model.OpenAiFunctionDefDto
 import com.cybermate.app.model.OpenAiToolDefDto
 import com.cybermate.app.model.TriggerType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -144,12 +146,20 @@ class ToolRegistry(
         ),
         toolDef(
             name = "read_screen",
-            description = "读取手机当前最前端屏幕的界面应用与控件文本/坐标列表（需开启无障碍服务）。",
+            description = "读取当前屏幕控件树，返回带 #id 编号的控件列表、resourceId 与坐标（执行操作后系统通常已自动回传最新屏幕，仅在需要手动刷新时调用）。",
             properties = buildJsonObject {}
         ),
         toolDef(
+            name = "click_node",
+            description = "【推荐首选】按屏幕返回的 #id 编号精准点击控件（受高危安全护栏保护），执行后会自动等待并返回最新屏幕状态。",
+            properties = buildJsonObject {
+                putJsonObject("node_id") { put("type", "integer"); put("description", "控件编号 #id（如 5）") }
+            },
+            required = listOf("node_id")
+        ),
+        toolDef(
             name = "click_text",
-            description = "在当前屏幕上查找并点击包含指定文字的按钮或控件（受支付/删除等安全护栏保护）。",
+            description = "按文字或描述模糊查找并点击屏幕控件（受支付/删除等安全护栏保护），若无文字请改用 click_node。",
             properties = buildJsonObject {
                 putJsonObject("text") { put("type", "string"); put("description", "要点击的控件文字或描述") }
             },
@@ -157,7 +167,7 @@ class ToolRegistry(
         ),
         toolDef(
             name = "tap_screen",
-            description = "点击屏幕上指定坐标 (x, y)，适合图标无文字时配合 read_screen 返回的坐标使用。",
+            description = "点击屏幕上指定坐标 (x, y)，适合纯坐标点选。",
             properties = buildJsonObject {
                 putJsonObject("x") { put("type", "integer"); put("description", "屏幕 X 坐标") }
                 putJsonObject("y") { put("type", "integer"); put("description", "屏幕 Y 坐标") }
@@ -166,9 +176,11 @@ class ToolRegistry(
         ),
         toolDef(
             name = "input_text",
-            description = "向当前屏幕的搜索框或输入框填入文字。",
+            description = "向屏幕输入框填入文字，可指定目标输入框 #id，并默认自动触发搜索/提交。",
             properties = buildJsonObject {
                 putJsonObject("text") { put("type", "string"); put("description", "要输入的文本内容") }
+                putJsonObject("node_id") { put("type", "integer"); put("description", "可选，目标输入框编号 #id") }
+                putJsonObject("submit") { put("type", "boolean"); put("description", "输入后是否自动回车搜索/提交，默认 true") }
             },
             required = listOf("text")
         ),
@@ -187,6 +199,41 @@ class ToolRegistry(
                 putJsonObject("action") { put("type", "string"); put("description", "back, home, recents, notifications 之一") }
             },
             required = listOf("action")
+        ),
+        toolDef(
+            name = "wait_seconds",
+            description = "等待页面加载指定秒数（1-5秒）并自动读取最新屏幕状态，适合开屏广告或网络加载中。",
+            properties = buildJsonObject {
+                putJsonObject("seconds") { put("type", "integer"); put("description", "等待秒数（1-5）") }
+            }
+        ),
+        toolDef(
+            name = "list_installed_apps",
+            description = "列出手机上已安装的应用名称与包名（当不确定应用准确名称时调用）。",
+            properties = buildJsonObject {
+                putJsonObject("keyword") { put("type", "string"); put("description", "可选筛选关键词") }
+            }
+        ),
+        toolDef(
+            name = "get_clipboard",
+            description = "读取手机剪贴板中的最新文本。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "set_clipboard",
+            description = "将文本复制到手机剪贴板，方便用户直接粘贴使用。",
+            properties = buildJsonObject {
+                putJsonObject("text") { put("type", "string"); put("description", "要复制的文本") }
+            },
+            required = listOf("text")
+        ),
+        toolDef(
+            name = "open_url",
+            description = "使用系统打开网页 URL 或 App 深链（如 https://... 或 snssdk1128://...）。",
+            properties = buildJsonObject {
+                putJsonObject("url") { put("type", "string"); put("description", "要打开的链接") }
+            },
+            required = listOf("url")
         ),
         toolDef(
             name = "get_recent_notifications",
@@ -280,6 +327,10 @@ class ToolRegistry(
                 }
             }
             "read_screen" -> withAccessibility { it.captureScreenSummary() }
+            "click_node" -> {
+                val id = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
+                if (id <= 0) "请提供有效的正整数 node_id" else withAccessibility { it.clickByNodeId(id) }
+            }
             "click_text" -> withAccessibility { it.clickByText(args.str("text")) }
             "tap_screen" -> {
                 val x = args["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
@@ -288,9 +339,23 @@ class ToolRegistry(
                     ActionSafetyGuard.isHighRiskAction("tap($x,$y)") ?: withAccessibility { it.tapAt(x, y) }
                 }
             }
-            "input_text" -> withAccessibility { it.inputText(args.str("text")) }
+            "input_text" -> {
+                val text = args.str("text")
+                val nodeId = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull()
+                val submit = args["submit"]?.jsonPrimitive?.booleanOrNull ?: true
+                withAccessibility { it.inputText(text, nodeId, submit) }
+            }
             "swipe_screen" -> withAccessibility { it.swipe(args.str("direction", "up")) }
             "global_action" -> withAccessibility { it.performGlobal(args.str("action", "back")) }
+            "wait_seconds" -> {
+                val sec = (args["seconds"]?.jsonPrimitive?.content?.toIntOrNull() ?: 2).coerceIn(1, 5)
+                delay(sec * 1000L)
+                "已等待 $sec 秒"
+            }
+            "list_installed_apps" -> deviceHelper.listInstalledApps(args.str("keyword"))
+            "get_clipboard" -> deviceHelper.getClipboardText()
+            "set_clipboard" -> deviceHelper.setClipboardText(args.str("text"))
+            "open_url" -> deviceHelper.openUrl(args.str("url"))
             "get_recent_notifications" -> {
                 val kw = args.str("keyword")
                 val limit = args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 10
@@ -316,8 +381,13 @@ class ToolRegistry(
 
     companion object {
         val GUI_TOOL_NAMES = setOf(
-            "read_screen", "click_text", "tap_screen",
-            "input_text", "swipe_screen", "global_action"
+            "read_screen", "click_node", "click_text", "tap_screen",
+            "input_text", "swipe_screen", "global_action", "wait_seconds"
+        )
+
+        val AUTO_OBSERVE_TOOLS = setOf(
+            "open_app", "open_url", "click_node", "click_text",
+            "tap_screen", "input_text", "swipe_screen", "global_action", "wait_seconds"
         )
     }
 

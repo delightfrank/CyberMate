@@ -1,13 +1,16 @@
 package com.cybermate.app.accessibility
 
 data class ScreenNodeInfo(
+    val index: Int = 0,
     val text: String,
     val contentDesc: String,
-    val className: String,
+    val resourceId: String = "",
+    val shortClass: String = "",
     val clickable: Boolean,
     val editable: Boolean,
     val centerX: Int,
-    val centerY: Int
+    val centerY: Int,
+    val bounds: String = ""
 )
 
 object ActionSafetyGuard {
@@ -27,31 +30,76 @@ object ActionSafetyGuard {
         }
     }
 
+    fun deduplicateAndSort(
+        rawNodes: List<ScreenNodeInfo>,
+        screenWidth: Int = 1080,
+        screenHeight: Int = 2400
+    ): List<ScreenNodeInfo> {
+        val valid = rawNodes.filter { n ->
+            n.centerX in 1..screenWidth &&
+                n.centerY in 1..screenHeight &&
+                (n.text.isNotBlank() || n.contentDesc.isNotBlank() || n.editable || (n.clickable && n.resourceId.isNotBlank()))
+        }
+
+        val sorted = valid.sortedWith(
+            compareBy<ScreenNodeInfo> { it.centerY / 32 }.thenBy { it.centerX }
+        )
+
+        val seenKeys = HashSet<String>()
+        val deduped = mutableListOf<ScreenNodeInfo>()
+        for (node in sorted) {
+            val label = bestLabel(node)
+            val key = "$label|${node.centerX / 24}|${node.centerY / 24}|${node.editable}|${node.clickable}"
+            if (seenKeys.add(key)) {
+                deduped.add(node.copy(index = deduped.size + 1))
+            }
+        }
+        return deduped
+    }
+
+    fun computeScreenFingerprint(packageName: String, nodes: List<ScreenNodeInfo>): String {
+        val sig = nodes.take(30).joinToString("|") {
+            "${bestLabel(it)}@${it.centerX / 20},${it.centerY / 20}"
+        }
+        return "$packageName#${nodes.size}#${sig.hashCode()}"
+    }
+
     fun formatScreenNodes(
         packageName: String,
         nodes: List<ScreenNodeInfo>,
-        maxItems: Int = 60
+        appLabel: String = "",
+        screenWidth: Int = 1080,
+        screenHeight: Int = 2400,
+        maxItems: Int = 80
     ): String {
         if (nodes.isEmpty()) {
             return "当前界面 ($packageName) 未检测到可读控件，可能处于系统受保护页面或加载中。"
         }
+        val appTitle = if (appLabel.isNotBlank() && appLabel != packageName) "$appLabel ($packageName)" else packageName
         val sb = StringBuilder()
-        sb.appendLine("当前应用: $packageName | 检测到 ${nodes.size} 个交互/文本节点（展示前 ${minOf(nodes.size, maxItems)} 个）：")
+        sb.appendLine("当前应用: $appTitle | 屏幕: ${screenWidth}x${screenHeight} | 有效控件 ${nodes.size} 个（展示前 ${minOf(nodes.size, maxItems)} 个）：")
         nodes.take(maxItems).forEachIndexed { idx, node ->
-            val label = when {
-                node.text.isNotBlank() && node.contentDesc.isNotBlank() && node.text != node.contentDesc ->
-                    "${node.text} (${node.contentDesc})"
-                node.text.isNotBlank() -> node.text
-                else -> node.contentDesc
-            }.replace("\n", " ").take(45)
-
+            val idNum = if (node.index > 0) node.index else idx + 1
+            val label = bestLabel(node).replace("\n", " ").take(50)
             val flags = buildList {
                 if (node.clickable) add("可点")
                 if (node.editable) add("可输入")
-            }.joinToString(",")
+                if (node.shortClass.isNotBlank()) add(node.shortClass)
+            }.joinToString("|")
             val flagText = if (flags.isNotEmpty()) " [$flags]" else ""
-            sb.appendLine("[${idx + 1}] \"$label\"$flagText @(${node.centerX},${node.centerY})")
+            val resPart = if (node.resourceId.isNotBlank()) " (id=${node.resourceId})" else ""
+            val labelPart = if (label.isNotBlank()) " \"$label\"" else " \"<图标>\""
+            sb.appendLine("#$idNum$flagText$labelPart$resPart @(${node.centerX},${node.centerY})")
         }
         return sb.toString().trim()
+    }
+
+    private fun bestLabel(node: ScreenNodeInfo): String {
+        return when {
+            node.text.isNotBlank() && node.contentDesc.isNotBlank() && node.text != node.contentDesc ->
+                "${node.text} (${node.contentDesc})"
+            node.text.isNotBlank() -> node.text
+            else -> node.contentDesc
+        }
     }
 }

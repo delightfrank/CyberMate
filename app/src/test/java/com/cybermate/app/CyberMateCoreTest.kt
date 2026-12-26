@@ -2,12 +2,15 @@ package com.cybermate.app
 
 import com.cybermate.app.accessibility.ActionSafetyGuard
 import com.cybermate.app.accessibility.ScreenNodeInfo
+import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.HtmlTextExtractor
+import com.cybermate.app.data.AppAliasMatcher
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.NotificationTag
+import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.PetMood
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
@@ -120,12 +123,51 @@ class CyberMateCoreTest {
         val safe = ActionSafetyGuard.isHighRiskAction("搜索", "com.android.settings")
         assertEquals(null, safe)
 
-        val formatted = ActionSafetyGuard.formatScreenNodes(
-            "com.example.demo",
-            listOf(ScreenNodeInfo("搜索框", "", "EditText", true, true, 540, 220))
+        val deduped = ActionSafetyGuard.deduplicateAndSort(
+            listOf(
+                ScreenNodeInfo(text = "搜索框", contentDesc = "", resourceId = "search_et", shortClass = "EditText", clickable = true, editable = true, centerX = 540, centerY = 220),
+                ScreenNodeInfo(text = "搜索框", contentDesc = "", resourceId = "search_et", shortClass = "EditText", clickable = true, editable = true, centerX = 542, centerY = 222),
+                ScreenNodeInfo(text = "", contentDesc = "", resourceId = "", shortClass = "View", clickable = false, editable = false, centerX = 0, centerY = 0)
+            )
         )
+        assertEquals(1, deduped.size)
+        assertEquals(1, deduped[0].index)
+
+        val formatted = ActionSafetyGuard.formatScreenNodes("com.example.demo", deduped)
         assertTrue(formatted.contains("com.example.demo"))
-        assertTrue(formatted.contains("[可点,可输入] @(540,220)"))
+        assertTrue(formatted.contains("#1 [可点|可输入|EditText] \"搜索框\" (id=search_et) @(540,220)"))
+
+        val fp1 = ActionSafetyGuard.computeScreenFingerprint("com.example.demo", deduped)
+        assertTrue(fp1.startsWith("com.example.demo#1#"))
+    }
+
+    @Test
+    fun appAliasMatcher_expandsChineseAliases() {
+        val bili = AppAliasMatcher.expandQueries("B站")
+        assertTrue(bili.contains("哔哩哔哩"))
+        assertTrue(bili.contains("tv.danmaku.bili"))
+
+        val wx = AppAliasMatcher.expandQueries("微信")
+        assertTrue(wx.contains("wechat"))
+        assertTrue(wx.contains("com.tencent.mm"))
+
+        val wyy = AppAliasMatcher.expandQueries("网易云")
+        assertTrue(wyy.contains("网易云音乐"))
+    }
+
+    @Test
+    fun agentEngine_compressesStaleScreenSnapshots() {
+        val msgs = listOf(
+            OpenAiMessageDto(role = "system", content = "sys"),
+            OpenAiMessageDto(role = "tool", name = "open_app", content = "已打开\n\n[最新屏幕状态]\n页面1内容"),
+            OpenAiMessageDto(role = "tool", name = "click_node", content = "已点击\n\n[最新屏幕状态]\n页面2内容"),
+            OpenAiMessageDto(role = "tool", name = "input_text", content = "已输入\n\n[最新屏幕状态]\n页面3内容")
+        )
+        val compressed = AgentEngine.compressStaleScreenSnapshots(msgs, keepLatest = 2)
+        assertTrue(compressed[1].content!!.contains("历史屏幕快照已折叠"))
+        assertFalse(compressed[1].content!!.contains("页面1内容"))
+        assertTrue(compressed[2].content!!.contains("页面2内容"))
+        assertTrue(compressed[3].content!!.contains("页面3内容"))
     }
 
     @Test
