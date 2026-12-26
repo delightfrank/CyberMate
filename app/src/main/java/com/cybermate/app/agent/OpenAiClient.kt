@@ -44,7 +44,8 @@ class OpenAiClient {
         val payload = OpenAiChatRequest(
             model = config.modelName.ifBlank { "deepseek-chat" },
             messages = messages,
-            tools = tools?.takeIf { it.isNotEmpty() }
+            tools = tools?.takeIf { it.isNotEmpty() },
+            temperature = 0.25
         )
         val bodyStr = json.encodeToString(payload)
         val request = Request.Builder()
