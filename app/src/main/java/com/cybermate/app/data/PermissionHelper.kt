@@ -2,6 +2,7 @@ package com.cybermate.app.data
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.cybermate.app.accessibility.CyberMateAccessibilityService
 
 data class PermissionItemStatus(
     val id: String,
@@ -27,6 +29,8 @@ object PermissionHelper {
         val batteryGranted = isIgnoringBatteryOptimizations(context)
         val installGranted = canRequestPackageInstalls(context)
         val overlayGranted = Settings.canDrawOverlays(context)
+        val accessibilityGranted = isAccessibilityEnabled(context)
+        val notifListenerGranted = isNotificationListenerEnabled(context)
 
         return listOf(
             PermissionItemStatus(
@@ -51,9 +55,23 @@ object PermissionHelper {
                 isCritical = true
             ),
             PermissionItemStatus(
+                id = "accessibility",
+                title = "无障碍服务（跨 App 读屏与操控）",
+                description = "开启后搭子可读取当前屏幕并替你自动点击、输入和滑动（含支付/删除拦截）。",
+                isGranted = accessibilityGranted,
+                isCritical = false
+            ),
+            PermissionItemStatus(
+                id = "notif_listener",
+                title = "通知使用权（通知栏感知）",
+                description = "开启后搭子可自动提取快递取件码、消费账单与消息摘要，并触发通知规则。",
+                isGranted = notifListenerGranted,
+                isCritical = false
+            ),
+            PermissionItemStatus(
                 id = "overlay",
                 title = "悬浮窗与后台弹出",
-                description = "用于后续无障碍急停球，以及从后台打开指定第三方 App。",
+                description = "跨 App 执行操作时在右上角显示「急停」悬浮按钮，随时一键中止。",
                 isGranted = overlayGranted,
                 isCritical = false
             )
@@ -125,6 +143,35 @@ object PermissionHelper {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startSafely(context, intent) { openAppDetailsSettings(context) }
+    }
+
+    fun isAccessibilityEnabled(context: Context): Boolean {
+        if (CyberMateAccessibilityService.instance != null) return true
+        val expected = ComponentName(context, CyberMateAccessibilityService::class.java).flattenToString()
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        return enabled.split(":").any { it.equals(expected, ignoreCase = true) }
+    }
+
+    fun isNotificationListenerEnabled(context: Context): Boolean {
+        return NotificationManagerCompat.getEnabledListenerPackages(context)
+            .contains(context.packageName)
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startSafely(context, intent) { openAppDetailsSettings(context) }
+    }
+
+    fun openNotificationListenerSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startSafely(context, intent) { openAppDetailsSettings(context) }
