@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -61,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -102,6 +106,8 @@ fun MainScreen(app: CyberMateApp) {
     val scope = rememberCoroutineScope()
 
     val petState by app.petRepository.petState.collectAsState()
+    val sessions by app.chatRepository.sessions.collectAsState()
+    val activeSessionId by app.chatRepository.activeSessionId.collectAsState()
     val messages by app.chatRepository.messages.collectAsState()
     val rules by app.automationRepository.rules.collectAsState()
     val logs by app.automationRepository.logs.collectAsState()
@@ -111,6 +117,9 @@ fun MainScreen(app: CyberMateApp) {
     val skills by app.skillRepository.skills.collectAsState()
     val lessons by app.evolutionRepository.lessons.collectAsState()
     val liveProgress by app.agentEngine.liveProgress.collectAsState()
+    val streamingText by app.agentEngine.streamingText.collectAsState()
+    val streamingReasoning by app.agentEngine.streamingReasoning.collectAsState()
+    val evolutionNotice by app.agentEngine.latestEvolutionNotice.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = ApiConfig())
     val colors = AppTheme.colors
 
@@ -258,7 +267,63 @@ fun MainScreen(app: CyberMateApp) {
                         )
                     }
 
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        text = "最近对话",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        items(sessions.filter { it.messages.isNotEmpty() || it.id == activeSessionId }, key = { it.id }) { sess ->
+                            val isActive = sess.id == activeSessionId && selectedTab == 0
+                            Surface(
+                                color = if (isActive) colors.surfaceElevated else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                                    .clickable {
+                                        app.chatRepository.selectSession(sess.id)
+                                        selectedTab = 0
+                                        scope.launch { drawerState.close() }
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                ) {
+                                    Text(
+                                        text = sess.title,
+                                        fontSize = 13.sp,
+                                        color = if (isActive) colors.textPrimary else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (sessions.size > 1 || sess.messages.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { app.chatRepository.deleteSession(sess.id) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "删除会话",
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // 日/夜/跟随系统快捷切换胶囊
                     Row(
@@ -366,7 +431,7 @@ fun MainScreen(app: CyberMateApp) {
                     },
                     actions = {
                         if (selectedTab == 0) {
-                            IconButton(onClick = { app.chatRepository.clear() }) {
+                            IconButton(onClick = { app.chatRepository.newSession() }) {
                                 Icon(Icons.Default.Add, contentDescription = "新对话")
                             }
                         }
@@ -381,12 +446,37 @@ fun MainScreen(app: CyberMateApp) {
                         deviceSnapshot = deviceSnapshot,
                         messages = messages,
                         isSending = isSending,
+                        streamingText = streamingText,
+                        streamingReasoning = streamingReasoning,
                         liveProgress = liveProgress,
+                        evolutionNotice = evolutionNotice,
                         errorText = chatError,
                         showPetPanel = showPetPanel,
                         onSend = ::dispatchChatPrompt,
                         onStop = {
                             app.agentEngine.requestEmergencyStop()
+                        },
+                        onDismissEvolutionNotice = {
+                            app.agentEngine.dismissEvolutionNotice()
+                        },
+                        onRegenerate = {
+                            if (!isSending) {
+                                chatError = null
+                                isSending = true
+                                scope.launch {
+                                    val res = app.agentEngine.regenerateLastReply()
+                                    if (res.isFailure) {
+                                        chatError = res.exceptionOrNull()?.message ?: "重试失败"
+                                    }
+                                    isSending = false
+                                }
+                            }
+                        },
+                        onSaveAsSkill = { msg ->
+                            val toolsUsed = msg.toolLogs.joinToString(" -> ") { it.toolName }
+                            dispatchChatPrompt(
+                                "请把刚才完成的流程（涉及工具：$toolsUsed）使用 create_skill 总结并保存为一个可复用的自定义技能，方便以后一键调用。"
+                            )
                         },
                         onCopyText = { text ->
                             app.deviceHelper.setClipboardText(text)

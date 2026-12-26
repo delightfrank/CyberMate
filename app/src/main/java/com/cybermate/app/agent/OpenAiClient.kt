@@ -3,9 +3,13 @@ package com.cybermate.app.agent
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.OpenAiChatRequest
 import com.cybermate.app.model.OpenAiChatResponse
+import com.cybermate.app.model.OpenAiFunctionCallDto
 import com.cybermate.app.model.OpenAiMessageDto
+import com.cybermate.app.model.OpenAiStreamChunkDto
+import com.cybermate.app.model.OpenAiToolCallDto
 import com.cybermate.app.model.OpenAiToolDefDto
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -13,6 +17,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class OpenAiClient {
@@ -24,7 +30,7 @@ class OpenAiClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
@@ -33,42 +39,73 @@ class OpenAiClient {
         messages: List<OpenAiMessageDto>,
         tools: List<OpenAiToolDefDto>? = null
     ): Result<OpenAiMessageDto> = withContext(Dispatchers.IO) {
-        if (config.apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("请先在「设置」中填写 API Key"))
-        }
-        if (config.baseUrl.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("请先在「设置」中填写 Base URL"))
-        }
+        validateConfig(config)?.let { return@withContext Result.failure(IllegalStateException(it)) }
 
-        val endpoint = config.baseUrl.trimEnd('/') + "/chat/completions"
-        val payload = OpenAiChatRequest(
-            model = config.modelName.ifBlank { "deepseek-chat" },
-            messages = messages,
-            tools = tools?.takeIf { it.isNotEmpty() },
-            temperature = 0.25
-        )
-        val bodyStr = json.encodeToString(payload)
-        val request = Request.Builder()
-            .url(endpoint)
-            .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
-            .addHeader("Content-Type", "application/json")
-            .post(bodyStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
-        runCatching {
+        val request = buildRequest(config, messages, tools, stream = false)
+        executeWithRetry {
             client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val parsedErr = runCatching {
-                        json.decodeFromString<OpenAiChatResponse>(raw).error?.message
-                    }.getOrNull()
-                    throw IllegalStateException(
-                        "API 请求失败 (${response.code}): ${parsedErr ?: raw.take(200)}"
-                    )
+                    throwTransientOrTerminal(response.code, raw)
                 }
                 val parsed = json.decodeFromString<OpenAiChatResponse>(raw)
                 parsed.choices.firstOrNull()?.message
                     ?: throw IllegalStateException("API 返回空结果: ${raw.take(200)}")
+            }
+        }
+    }
+
+    suspend fun chatCompletionStream(
+        config: ApiConfig,
+        messages: List<OpenAiMessageDto>,
+        tools: List<OpenAiToolDefDto>? = null,
+        onContentDelta: (String) -> Unit = {},
+        onReasoningDelta: (String) -> Unit = {}
+    ): Result<OpenAiMessageDto> = withContext(Dispatchers.IO) {
+        validateConfig(config)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+
+        val request = buildRequest(config, messages, tools, stream = true)
+        executeWithRetry {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errRaw = response.body?.string().orEmpty()
+                    throwTransientOrTerminal(response.code, errRaw)
+                }
+                val body = response.body ?: throw IllegalStateException("API 返回空响应体")
+                val contentType = response.header("Content-Type").orEmpty()
+
+                if (!contentType.contains("text/event-stream", ignoreCase = true)) {
+                    val raw = body.string()
+                    val parsed = json.decodeFromString<OpenAiChatResponse>(raw)
+                    val msg = parsed.choices.firstOrNull()?.message
+                        ?: throw IllegalStateException("API 返回空结果: ${raw.take(200)}")
+                    msg.reasoningContent?.takeIf { it.isNotEmpty() }?.let(onReasoningDelta)
+                    msg.content?.takeIf { it.isNotEmpty() }?.let(onContentDelta)
+                    return@use msg
+                }
+
+                val accumulator = SseStreamAccumulator()
+                body.charStream().buffered().use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val trimmed = line.trim()
+                        if (trimmed.isEmpty() || !trimmed.startsWith("data:")) continue
+                        val payload = trimmed.removePrefix("data:").trim()
+                        if (payload == "[DONE]") break
+
+                        val chunk = runCatching {
+                            json.decodeFromString<OpenAiStreamChunkDto>(payload)
+                        }.getOrNull() ?: continue
+
+                        chunk.error?.message?.let { errMsg ->
+                            throw IllegalStateException("API 流式返回错误: $errMsg")
+                        }
+                        val (contentPart, reasoningPart) = accumulator.ingest(chunk)
+                        if (reasoningPart.isNotEmpty()) onReasoningDelta(reasoningPart)
+                        if (contentPart.isNotEmpty()) onContentDelta(contentPart)
+                    }
+                }
+                accumulator.buildMessage()
             }
         }
     }
@@ -80,5 +117,125 @@ class OpenAiClient {
             tools = null
         )
         return result.map { it.content ?: "连接成功" }
+    }
+
+    private fun validateConfig(config: ApiConfig): String? {
+        if (config.apiKey.isBlank()) return "请先在「设置」中填写 API Key"
+        if (config.baseUrl.isBlank()) return "请先在「设置」中填写 Base URL"
+        return null
+    }
+
+    private fun buildRequest(
+        config: ApiConfig,
+        messages: List<OpenAiMessageDto>,
+        tools: List<OpenAiToolDefDto>?,
+        stream: Boolean
+    ): Request {
+        val endpoint = config.baseUrl.trimEnd('/') + "/chat/completions"
+        val payload = OpenAiChatRequest(
+            model = config.modelName.ifBlank { "deepseek-chat" },
+            messages = messages,
+            tools = tools?.takeIf { it.isNotEmpty() },
+            temperature = 0.25,
+            stream = stream
+        )
+        val bodyStr = json.encodeToString(payload)
+        return Request.Builder()
+            .url(endpoint)
+            .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
+            .addHeader("Content-Type", "application/json")
+            .post(bodyStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+    }
+
+    private fun throwTransientOrTerminal(code: Int, raw: String): Nothing {
+        val parsedErr = runCatching {
+            json.decodeFromString<OpenAiChatResponse>(raw).error?.message
+        }.getOrNull()
+        val msg = "API 请求失败 ($code): ${parsedErr ?: raw.take(200)}"
+        if (code == 429 || code in 502..504) {
+            throw TransientHttpException(code, msg)
+        }
+        throw IllegalStateException(msg)
+    }
+
+    private suspend fun <T> executeWithRetry(block: () -> T): Result<T> {
+        val delaysMs = longArrayOf(700L, 1500L)
+        var lastError: Throwable? = null
+        for (attempt in 0..delaysMs.size) {
+            try {
+                return Result.success(block())
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < delaysMs.size) delay(delaysMs[attempt])
+            } catch (e: TransientHttpException) {
+                lastError = e
+                if (attempt < delaysMs.size) delay(delaysMs[attempt])
+            } catch (e: Throwable) {
+                return Result.failure(e)
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("请求重试失败"))
+    }
+
+    private class TransientHttpException(val code: Int, message: String) : RuntimeException(message)
+
+    class SseStreamAccumulator {
+        private var role: String = "assistant"
+        private val contentBuf = StringBuilder()
+        private val reasoningBuf = StringBuilder()
+        private val toolBuilders = linkedMapOf<Int, ToolCallBuilder>()
+
+        private class ToolCallBuilder(
+            var id: String = "",
+            var type: String = "function",
+            val name: StringBuilder = StringBuilder(),
+            val args: StringBuilder = StringBuilder()
+        )
+
+        fun ingest(chunk: OpenAiStreamChunkDto): Pair<String, String> {
+            val delta = chunk.choices.firstOrNull()?.delta ?: return "" to ""
+            delta.role?.takeIf { it.isNotBlank() }?.let { role = it }
+
+            val contentPart = delta.content.orEmpty()
+            if (contentPart.isNotEmpty()) contentBuf.append(contentPart)
+
+            val reasoningPart = delta.reasoningContent.orEmpty()
+            if (reasoningPart.isNotEmpty()) reasoningBuf.append(reasoningPart)
+
+            delta.toolCalls.orEmpty().forEach { tc ->
+                val builder = toolBuilders.getOrPut(tc.index) { ToolCallBuilder() }
+                tc.id?.takeIf { it.isNotEmpty() }?.let { builder.id = it }
+                tc.type?.takeIf { it.isNotEmpty() }?.let { builder.type = it }
+                tc.function?.name?.let { builder.name.append(it) }
+                tc.function?.arguments?.let { builder.args.append(it) }
+            }
+            return contentPart to reasoningPart
+        }
+
+        fun buildMessage(): OpenAiMessageDto {
+            val mergedTools = if (toolBuilders.isEmpty()) {
+                null
+            } else {
+                toolBuilders.entries
+                    .sortedBy { it.key }
+                    .map { (idx, b) ->
+                        OpenAiToolCallDto(
+                            id = b.id.ifBlank { "call_$idx" },
+                            type = b.type.ifBlank { "function" },
+                            function = OpenAiFunctionCallDto(
+                                name = b.name.toString(),
+                                arguments = b.args.toString()
+                            )
+                        )
+                    }
+            }
+            return OpenAiMessageDto(
+                role = role,
+                content = contentBuf.toString().ifEmpty { null },
+                reasoningContent = reasoningBuf.toString().ifEmpty { null },
+                toolCalls = mergedTools
+            )
+        }
     }
 }

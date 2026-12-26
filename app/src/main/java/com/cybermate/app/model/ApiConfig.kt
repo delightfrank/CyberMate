@@ -48,7 +48,8 @@ data class ApiConfig(
     val updateSource: UpdateSource = UpdateSource.GITEE,
     val updateRepo: String = UpdateSource.GITEE.defaultRepo,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val themeSkin: ThemeSkin = ThemeSkin.CLASSIC_MINIMAL
+    val themeSkin: ThemeSkin = ThemeSkin.CLASSIC_MINIMAL,
+    val autoSelfEvolve: Boolean = true
 )
 
 data class ApiPresetTemplate(
