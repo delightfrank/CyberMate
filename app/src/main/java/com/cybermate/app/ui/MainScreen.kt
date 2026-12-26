@@ -328,6 +328,9 @@ fun MainScreen(app: CyberMateApp) {
                                 }
                                 isSending = false
                             }
+                        },
+                        onStop = {
+                            app.agentEngine.requestEmergencyStop()
                         }
                     )
                     1 -> AutomationScreen(

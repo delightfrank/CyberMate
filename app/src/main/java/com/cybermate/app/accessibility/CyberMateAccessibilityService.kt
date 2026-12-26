@@ -4,11 +4,18 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 class CyberMateAccessibilityService : AccessibilityService() {
+
+    @Volatile
+    private var lastCapturedNodes: List<ScreenNodeInfo> = emptyList()
+
+    @Volatile
+    private var lastPackageName: String = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -16,7 +23,7 @@ class CyberMateAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 按需在工具调用时主动读取当前窗口控件树，避免高频后台开销
+        // 按需主动抓取并维护最新节点快照，避免后台高频遍历耗电
     }
 
     override fun onInterrupt() {
@@ -33,12 +40,62 @@ class CyberMateAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun captureScreenSummary(): String {
-        val root = rootInActiveWindow ?: return "无法获取当前屏幕内容，请确认屏幕处于亮屏解锁状态。"
+    fun captureScreenSummary(): String = captureScreenWithFingerprint().first
+
+    fun captureScreenWithFingerprint(): Pair<String, String> {
+        val root = rootInActiveWindow
+            ?: return "无法获取当前屏幕内容，请确认屏幕处于亮屏解锁状态。" to "none"
+
         val pkg = root.packageName?.toString().orEmpty().ifBlank { "unknown" }
-        val nodes = mutableListOf<ScreenNodeInfo>()
-        collectNodes(root, nodes)
-        return ActionSafetyGuard.formatScreenNodes(pkg, nodes)
+        val appLabel = runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        }.getOrDefault(pkg)
+
+        val metrics = resources.displayMetrics
+        val rawNodes = mutableListOf<ScreenNodeInfo>()
+        collectNodes(root, inheritedClickable = false, out = rawNodes)
+
+        val ordered = ActionSafetyGuard.deduplicateAndSort(
+            rawNodes = rawNodes,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels
+        )
+        lastCapturedNodes = ordered
+        lastPackageName = pkg
+
+        val formatted = ActionSafetyGuard.formatScreenNodes(
+            packageName = pkg,
+            nodes = ordered,
+            appLabel = appLabel,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels
+        )
+        val fp = ActionSafetyGuard.computeScreenFingerprint(pkg, ordered)
+        return formatted to fp
+    }
+
+    fun clickByNodeId(nodeId: Int): String {
+        val node = lastCapturedNodes.firstOrNull { it.index == nodeId }
+            ?: return "未找到编号 #$nodeId（当前缓存共 ${lastCapturedNodes.size} 个控件），请先调用 read_screen 刷新屏幕。"
+
+        val label = node.text.ifBlank { node.contentDesc }.ifBlank { node.resourceId }.ifBlank { "#$nodeId" }
+        ActionSafetyGuard.isHighRiskAction(label, lastPackageName)?.let { return it }
+
+        val root = rootInActiveWindow
+        if (root != null) {
+            val liveNode = findLiveNodeMatching(root, node)
+            if (liveNode != null) {
+                var clickable: AccessibilityNodeInfo? = liveNode
+                while (clickable != null && !clickable.isClickable) {
+                    clickable = clickable.parent
+                }
+                if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return "已点击 #$nodeId「$label」"
+                }
+            }
+        }
+        return tapAt(node.centerX.toFloat(), node.centerY.toFloat(), labelHint = "#$nodeId「$label」")
     }
 
     fun clickByText(queryText: String): String {
@@ -47,7 +104,7 @@ class CyberMateAccessibilityService : AccessibilityService() {
         ActionSafetyGuard.isHighRiskAction(queryText, pkg)?.let { return it }
 
         val target = findNodeByText(root, queryText)
-            ?: return "当前屏幕上未找到包含「$queryText」的控件，建议先调用 read_screen 核对屏幕文字或坐标。"
+            ?: return "当前屏幕上未找到包含「$queryText」的控件，建议调用 read_screen 后改用 click_node(node_id) 点击。"
 
         val label = target.text?.toString() ?: target.contentDescription?.toString() ?: queryText
         ActionSafetyGuard.isHighRiskAction(label, pkg)?.let { return it }
@@ -63,40 +120,81 @@ class CyberMateAccessibilityService : AccessibilityService() {
         val rect = Rect()
         target.getBoundsInScreen(rect)
         if (!rect.isEmpty) {
-            return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat())
+            return tapAt(rect.centerX().toFloat(), rect.centerY().toFloat(), labelHint = "「$label」")
         }
         return "找到「$label」，但该控件不支持直接点击"
     }
 
-    fun tapAt(x: Float, y: Float): String {
+    fun tapAt(x: Float, y: Float, labelHint: String? = null): String {
         val safeX = x.coerceAtLeast(1f)
         val safeY = y.coerceAtLeast(1f)
         val path = Path().apply { moveTo(safeX, safeY) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 80)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val dispatched = dispatchGesture(gesture, null, null)
+        val targetDesc = labelHint ?: "(${safeX.toInt()}, ${safeY.toInt()})"
         return if (dispatched) {
-            "已点击屏幕坐标 (${safeX.toInt()}, ${safeY.toInt()})"
+            "已点击 $targetDesc"
         } else {
-            "坐标点击发起失败，请检查无障碍手势权限"
+            "点击 $targetDesc 失败，请检查无障碍手势权限"
         }
     }
 
-    fun inputText(text: String): String {
-        val root = rootInActiveWindow ?: return "无法读取当前屏幕"
-        val editable = findFocusedOrEditableNode(root)
-            ?: return "当前屏幕未找到可输入的文本框，请先点击输入框后再输入。"
+    fun inputText(text: String, nodeId: Int? = null, submit: Boolean = false): String {
+        var root = rootInActiveWindow ?: return "无法读取当前屏幕"
 
+        if (nodeId != null) {
+            val cached = lastCapturedNodes.firstOrNull { it.index == nodeId }
+            if (cached != null) {
+                val matched = findLiveNodeMatching(root, cached)
+                if (matched != null) {
+                    matched.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    matched.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                } else {
+                    tapAt(cached.centerX.toFloat(), cached.centerY.toFloat())
+                }
+                Thread.sleep(250)
+                root = rootInActiveWindow ?: root
+            }
+        }
+
+        val editable = findFocusedOrEditableNode(root)
+            ?: return "当前屏幕未找到可输入的文本框，请先点击搜索框/输入框（或传入 node_id）后再输入。"
+
+        editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val ok = editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        return if (ok) {
-            "已向输入框填入文本：「${text.take(40)}」"
-        } else {
-            "填入文本失败，目标输入框可能不支持直接设值"
+        val setOk = editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!setOk) {
+            return "填入文本失败，目标输入框可能不支持直接设值"
         }
+
+        if (!submit) {
+            return "已向输入框填入文本：「${text.take(40)}」"
+        }
+
+        var submittedBy = ""
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val imeAction = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER
+            if (editable.performAction(imeAction.id)) {
+                submittedBy = "（已触发键盘搜索/回车）"
+            }
+        }
+        if (submittedBy.isEmpty()) {
+            val submitBtn = listOf("搜索", "发送", "前往", "确定", "确认").firstNotNullOfOrNull { kw ->
+                findNodeByText(root, kw)?.takeIf { !it.isEditable }
+            }
+            if (submitBtn != null) {
+                var clickable: AccessibilityNodeInfo? = submitBtn
+                while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+                if (clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
+                    submittedBy = "（已自动点击提交按钮）"
+                }
+            }
+        }
+        return "已向输入框填入文本：「${text.take(40)}」$submittedBy"
     }
 
     fun swipe(direction: String): String {
@@ -131,30 +229,69 @@ class CyberMateAccessibilityService : AccessibilityService() {
         return if (ok) "已执行系统操作：$actionName" else "系统操作执行失败：$actionName"
     }
 
-    private fun collectNodes(node: AccessibilityNodeInfo?, out: MutableList<ScreenNodeInfo>) {
+    private fun collectNodes(
+        node: AccessibilityNodeInfo?,
+        inheritedClickable: Boolean,
+        out: MutableList<ScreenNodeInfo>
+    ) {
         if (node == null || !node.isVisibleToUser) return
+        val effectiveClickable = node.isClickable || inheritedClickable
         val text = node.text?.toString().orEmpty().trim()
         val desc = node.contentDescription?.toString().orEmpty().trim()
-        if (text.isNotEmpty() || desc.isNotEmpty() || node.isClickable || node.isEditable) {
+        val resId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+        val shortClass = node.className?.toString()?.substringAfterLast(".")?.trim().orEmpty()
+
+        val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
+        val isInteractiveIcon = node.isClickable && (resId.isNotEmpty() || desc.isNotEmpty())
+        if (hasLabel || node.isEditable || isInteractiveIcon) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
-            if (!rect.isEmpty && (text.isNotEmpty() || desc.isNotEmpty() || node.isEditable)) {
+            if (!rect.isEmpty) {
                 out.add(
                     ScreenNodeInfo(
                         text = text,
                         contentDesc = desc,
-                        className = node.className?.toString().orEmpty(),
-                        clickable = node.isClickable,
+                        resourceId = resId,
+                        shortClass = shortClass,
+                        clickable = effectiveClickable,
                         editable = node.isEditable,
                         centerX = rect.centerX(),
-                        centerY = rect.centerY()
+                        centerY = rect.centerY(),
+                        bounds = "${rect.left},${rect.top},${rect.right},${rect.bottom}"
                     )
                 )
             }
         }
         for (i in 0 until node.childCount) {
-            collectNodes(node.getChild(i), out)
+            collectNodes(node.getChild(i), effectiveClickable, out)
         }
+    }
+
+    private fun findLiveNodeMatching(root: AccessibilityNodeInfo?, target: ScreenNodeInfo): AccessibilityNodeInfo? {
+        if (root == null || !root.isVisibleToUser) return null
+        val rect = Rect()
+        root.getBoundsInScreen(rect)
+        if (!rect.isEmpty) {
+            val dx = kotlin.math.abs(rect.centerX() - target.centerX)
+            val dy = kotlin.math.abs(rect.centerY() - target.centerY)
+            if (dx <= 10 && dy <= 10) {
+                val resId = root.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+                val txt = root.text?.toString().orEmpty().trim()
+                val desc = root.contentDescription?.toString().orEmpty().trim()
+                if ((target.resourceId.isNotEmpty() && resId == target.resourceId) ||
+                    (target.text.isNotEmpty() && txt == target.text) ||
+                    (target.contentDesc.isNotEmpty() && desc == target.contentDesc) ||
+                    (target.editable && root.isEditable)
+                ) {
+                    return root
+                }
+            }
+        }
+        for (i in 0 until root.childCount) {
+            val found = findLiveNodeMatching(root.getChild(i), target)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findNodeByText(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
