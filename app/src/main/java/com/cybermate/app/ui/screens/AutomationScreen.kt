@@ -47,14 +47,7 @@ import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.CapturedNotification
 import com.cybermate.app.model.ExecutionLog
 import com.cybermate.app.model.TriggerType
-import com.cybermate.app.ui.theme.ChatBg
-import com.cybermate.app.ui.theme.ChatBorder
-import com.cybermate.app.ui.theme.ChatSurface
-import com.cybermate.app.ui.theme.ChatTextPrimary
-import com.cybermate.app.ui.theme.ChatTextSecondary
-import com.cybermate.app.ui.theme.CyberCyan
-import com.cybermate.app.ui.theme.CyberGreen
-import com.cybermate.app.ui.theme.CyberRed
+import com.cybermate.app.ui.theme.AppTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,15 +64,16 @@ fun AutomationScreen(
     onClearNotifications: () -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    val colors = AppTheme.colors
 
     Scaffold(
-        containerColor = ChatBg,
+        containerColor = colors.bg,
         modifier = Modifier.navigationBarsPadding(),
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showDialog = true },
-                containerColor = ChatTextPrimary,
-                contentColor = ChatBg
+                containerColor = colors.accent,
+                contentColor = colors.onAccent
             ) {
                 Icon(Icons.Default.Add, contentDescription = "新建规则")
             }
@@ -88,7 +82,7 @@ fun AutomationScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ChatBg)
+                .background(colors.bg)
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -97,26 +91,26 @@ fun AutomationScreen(
                 Text(
                     "支持在对话中用自然语言直接创建规则，或点击右下角手动添加",
                     fontSize = 13.sp,
-                    color = ChatTextSecondary
+                    color = colors.textSecondary
                 )
             }
 
             items(rules, key = { it.id }) { rule ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                    border = BorderStroke(1.dp, ChatBorder),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, colors.border),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(rule.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = ChatTextPrimary)
+                                Text(rule.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = colors.textPrimary)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     "${rule.triggerType.label} ${rule.triggerValue}".trim(),
                                     fontSize = 12.sp,
-                                    color = CyberCyan
+                                    color = colors.cyan
                                 )
                             }
                             Switch(
@@ -125,16 +119,16 @@ fun AutomationScreen(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text(rule.actionPrompt, fontSize = 13.sp, color = ChatTextSecondary, maxLines = 2, lineHeight = 18.sp)
+                        Text(rule.actionPrompt, fontSize = 13.sp, color = colors.textSecondary, maxLines = 2, lineHeight = 18.sp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
                             IconButton(onClick = { onRunNow(rule.id) }) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "立即试跑", tint = CyberGreen)
+                                Icon(Icons.Default.PlayArrow, contentDescription = "立即试跑", tint = colors.green)
                             }
                             IconButton(onClick = { onDelete(rule.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "删除", tint = ChatTextSecondary)
+                                Icon(Icons.Default.Delete, contentDescription = "删除", tint = colors.textSecondary)
                             }
                         }
                     }
@@ -144,13 +138,13 @@ fun AutomationScreen(
             if (logs.isNotEmpty()) {
                 item {
                     Spacer(Modifier.height(6.dp))
-                    Text("最近执行日志", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ChatTextPrimary)
+                    Text("最近执行日志", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                 }
                 items(logs.take(15), key = { it.id }) { log ->
                     val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(log.timestamp))
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                        border = BorderStroke(1.dp, ChatBorder),
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -163,12 +157,12 @@ fun AutomationScreen(
                                     text = "${if (log.success) "✅" else "❌"} ${log.ruleName}",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
-                                    color = if (log.success) CyberGreen else CyberRed
+                                    color = if (log.success) colors.green else colors.red
                                 )
-                                Text(timeStr, fontSize = 11.sp, color = ChatTextSecondary)
+                                Text(timeStr, fontSize = 11.sp, color = colors.textSecondary)
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(log.summary, fontSize = 12.sp, color = ChatTextSecondary, maxLines = 3, lineHeight = 17.sp)
+                            Text(log.summary, fontSize = 12.sp, color = colors.textSecondary, maxLines = 3, lineHeight = 17.sp)
                         }
                     }
                 }
@@ -185,11 +179,11 @@ fun AutomationScreen(
                         "最近捕获的通知 (${notifications.size})",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ChatTextPrimary
+                        color = colors.textPrimary
                     )
                     if (notifications.isNotEmpty()) {
                         TextButton(onClick = onClearNotifications) {
-                            Text("清空", fontSize = 12.sp, color = ChatTextSecondary)
+                            Text("清空", fontSize = 12.sp, color = colors.textSecondary)
                         }
                     }
                 }
@@ -198,15 +192,15 @@ fun AutomationScreen(
             if (notifications.isEmpty()) {
                 item {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                        border = BorderStroke(1.dp, ChatBorder),
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             "暂无捕获通知。前往「权限中心」开启「通知使用权」后，快递取件码与消费账单会自动汇总在这里。",
                             fontSize = 12.sp,
-                            color = ChatTextSecondary,
+                            color = colors.textSecondary,
                             lineHeight = 18.sp,
                             modifier = Modifier.padding(14.dp)
                         )
@@ -216,8 +210,8 @@ fun AutomationScreen(
                 items(notifications.take(20), key = { it.id }) { item ->
                     val timeStr = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(item.timestamp))
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                        border = BorderStroke(1.dp, ChatBorder),
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -230,21 +224,21 @@ fun AutomationScreen(
                                     text = "${item.tag.emoji} ${item.tag.label} · ${item.appLabel}",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = CyberCyan
+                                    color = colors.cyan
                                 )
-                                Text(timeStr, fontSize = 11.sp, color = ChatTextSecondary)
+                                Text(timeStr, fontSize = 11.sp, color = colors.textSecondary)
                             }
                             if (item.title.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text(item.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ChatTextPrimary)
+                                Text(item.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
                             }
                             if (item.text.isNotBlank()) {
                                 Spacer(Modifier.height(2.dp))
-                                Text(item.text, fontSize = 12.sp, color = ChatTextSecondary, maxLines = 2)
+                                Text(item.text, fontSize = 12.sp, color = colors.textSecondary, maxLines = 2)
                             }
                             if (!item.extractedCode.isNullOrBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text("提取关键信息：${item.extractedCode}", fontSize = 12.sp, color = CyberGreen, fontWeight = FontWeight.SemiBold)
+                                Text("提取关键信息：${item.extractedCode}", fontSize = 12.sp, color = colors.green, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -260,9 +254,9 @@ fun AutomationScreen(
         var selectedType by remember { mutableStateOf(TriggerType.DAILY_TIME) }
 
         AlertDialog(
-            containerColor = ChatSurface,
+            containerColor = colors.surface,
             onDismissRequest = { showDialog = false },
-            title = { Text("新建自动化规则", color = ChatTextPrimary) },
+            title = { Text("新建自动化规则", color = colors.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("规则名称") })
@@ -284,7 +278,7 @@ fun AutomationScreen(
                             }) {
                                 Text(
                                     t.label,
-                                    color = if (selectedType == t) CyberCyan else ChatTextSecondary,
+                                    color = if (selectedType == t) colors.cyan else colors.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -318,7 +312,7 @@ fun AutomationScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = ChatTextPrimary, contentColor = ChatBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     onClick = {
                         if (name.isNotBlank() && prompt.isNotBlank()) {
                             onCreateRule(name.trim(), selectedType, triggerValue.trim(), prompt.trim())
@@ -328,7 +322,7 @@ fun AutomationScreen(
                 ) { Text("保存并启用") }
             },
             dismissButton = {
-                TextButton(onClick = { showDialog = false }) { Text("取消", color = ChatTextSecondary) }
+                TextButton(onClick = { showDialog = false }) { Text("取消", color = colors.textSecondary) }
             }
         )
     }

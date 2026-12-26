@@ -5,16 +5,24 @@ import com.cybermate.app.accessibility.ScreenNodeInfo
 import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.HtmlTextExtractor
 import com.cybermate.app.data.AppAliasMatcher
+import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.SkillRepository
+import com.cybermate.app.model.EvolutionLesson
+import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.NotificationTag
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.PetMood
+import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.notification.NotificationClassifier
+import com.cybermate.app.ui.components.MdSegment
+import com.cybermate.app.ui.components.parseMarkdownSegments
+import com.cybermate.app.ui.theme.resolvePalette
 import com.cybermate.app.update.UpdateManager
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -183,5 +191,45 @@ class CyberMateCoreTest {
         val (tag3, amt3) = NotificationClassifier.classify("微信支付", "您向瑞幸咖啡付款 18.50元")
         assertEquals(NotificationTag.PAYMENT, tag3)
         assertEquals("¥18.50", amt3)
+    }
+
+    @Test
+    fun skillRepository_rendersTemplatePlaceholders() {
+        val tpl = "https://wttr.in/{{ city }}?tone={{Tone}}&keep={{missing}}"
+        val rendered = SkillRepository.renderTemplate(tpl, mapOf("city" to "Beijing", "tone" to "礼貌"))
+        assertEquals("https://wttr.in/Beijing?tone=礼貌&keep={{missing}}", rendered)
+    }
+
+    @Test
+    fun evolutionRepository_formatsPlaybookOrderedByHits() {
+        val lessons = listOf(
+            EvolutionLesson(id = "a", category = LessonCategory.PITFALL, content = "开屏先点跳过", hitCount = 1),
+            EvolutionLesson(id = "b", category = LessonCategory.STYLE_PREF, content = "回复保持简短", hitCount = 4)
+        )
+        val block = EvolutionRepository.formatPlaybookBlock(lessons)
+        assertTrue(block.contains("自我进化经验库"))
+        assertTrue(block.indexOf("回复保持简短") < block.indexOf("开屏先点跳过"))
+        assertTrue(block.contains("已验证4次"))
+    }
+
+    @Test
+    fun themePalette_supportsLightAndDarkAcrossAllSkins() {
+        ThemeSkin.entries.forEach { skin ->
+            val light = resolvePalette(skin, darkTheme = false)
+            val dark = resolvePalette(skin, darkTheme = true)
+            assertFalse(light.isDark)
+            assertTrue(dark.isDark)
+            assertTrue(light.bg != dark.bg)
+            assertTrue(light.textPrimary != light.bg)
+            assertTrue(dark.textPrimary != dark.bg)
+        }
+    }
+
+    @Test
+    fun markdownParser_parsesBoldAndInlineCodeSafely() {
+        val segments = parseMarkdownSegments("请点击 **确认** 并运行 `run_skill` 完成`测试")
+        assertTrue(segments.any { it == MdSegment.Bold("确认") })
+        assertTrue(segments.any { it == MdSegment.Code("run_skill") })
+        assertTrue(segments.last() is MdSegment.Plain)
     }
 }

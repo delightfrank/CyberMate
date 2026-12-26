@@ -9,10 +9,12 @@ import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.DeviceStatusHelper
+import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.SettingsRepository
+import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.update.UpdateManager
 
 class CyberMateApp : Application() {
@@ -22,6 +24,8 @@ class CyberMateApp : Application() {
     lateinit var automationRepository: AutomationRepository
     lateinit var notificationRepository: NotificationRepository
     lateinit var chatRepository: ChatRepository
+    lateinit var skillRepository: SkillRepository
+    lateinit var evolutionRepository: EvolutionRepository
     lateinit var deviceHelper: DeviceStatusHelper
     lateinit var openAiClient: OpenAiClient
     lateinit var scheduler: AutomationScheduler
@@ -38,6 +42,8 @@ class CyberMateApp : Application() {
         automationRepository = AutomationRepository(this)
         notificationRepository = NotificationRepository(this)
         chatRepository = ChatRepository(this)
+        skillRepository = SkillRepository(this)
+        evolutionRepository = EvolutionRepository(this)
         deviceHelper = DeviceStatusHelper(this)
         openAiClient = OpenAiClient()
         scheduler = AutomationScheduler(this)
@@ -48,6 +54,8 @@ class CyberMateApp : Application() {
             petRepository = petRepository,
             automationRepository = automationRepository,
             notificationRepository = notificationRepository,
+            skillRepository = skillRepository,
+            evolutionRepository = evolutionRepository,
             scheduler = scheduler
         )
         agentEngine = AgentEngine(
@@ -56,6 +64,8 @@ class CyberMateApp : Application() {
             memoryRepository = memoryRepository,
             petRepository = petRepository,
             chatRepository = chatRepository,
+            skillRepository = skillRepository,
+            evolutionRepository = evolutionRepository,
             deviceHelper = deviceHelper,
             openAiClient = openAiClient,
             toolRegistry = toolRegistry,

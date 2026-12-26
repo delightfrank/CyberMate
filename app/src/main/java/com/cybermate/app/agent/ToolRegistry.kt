@@ -5,13 +5,17 @@ import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.DeviceStatusHelper
+import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.model.AutomationRule
+import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.OpenAiFunctionDefDto
 import com.cybermate.app.model.OpenAiToolDefDto
+import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.TriggerType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -38,6 +42,8 @@ class ToolRegistry(
     private val petRepository: PetRepository,
     private val automationRepository: AutomationRepository,
     private val notificationRepository: NotificationRepository,
+    private val skillRepository: SkillRepository,
+    private val evolutionRepository: EvolutionRepository,
     private val scheduler: AutomationScheduler
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -242,6 +248,53 @@ class ToolRegistry(
                 putJsonObject("keyword") { put("type", "string"); put("description", "可选过滤关键词，如 取件码、快递、微信、消费") }
                 putJsonObject("limit") { put("type", "integer"); put("description", "返回条数，默认 10") }
             }
+        ),
+        toolDef(
+            name = "create_skill",
+            description = "【自我开发】创建一个可复用的新技能并持久保存到技能工坊，支持 HTTP_TEMPLATE（带 {{参数}} 的联网模板）、WORKFLOW_PLAYBOOK（手机操作剧本）或 PROMPT_TOOL（专精提示词模板）。",
+            properties = buildJsonObject {
+                putJsonObject("name") { put("type", "string"); put("description", "技能名称，简洁明了") }
+                putJsonObject("description") { put("type", "string"); put("description", "技能用途说明") }
+                putJsonObject("type") { put("type", "string"); put("description", "HTTP_TEMPLATE, WORKFLOW_PLAYBOOK, PROMPT_TOOL 之一") }
+                putJsonObject("parameters_schema") { put("type", "string"); put("description", "参数说明，如 city (城市名), keyword (关键词)") }
+                putJsonObject("content") { put("type", "string"); put("description", "技能模板正文（可用 {{参数名}} 占位；HTTP_TEMPLATE 可写 URL 或 'POST https://...\\nBODY:{...}'）") }
+            },
+            required = listOf("name", "description", "type", "content")
+        ),
+        toolDef(
+            name = "update_skill",
+            description = "【自我迭代】按名称或 ID 升级已有技能的定义、参数或模板内容，版本号会自动递增。",
+            properties = buildJsonObject {
+                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "已有技能的 id 或名称") }
+                putJsonObject("name") { put("type", "string"); put("description", "新名称，不改可留空") }
+                putJsonObject("description") { put("type", "string"); put("description", "新描述，不改可留空") }
+                putJsonObject("parameters_schema") { put("type", "string"); put("description", "新参数说明，不改可留空") }
+                putJsonObject("content") { put("type", "string"); put("description", "新的模板或剧本正文") }
+            },
+            required = listOf("skill_id_or_name", "content")
+        ),
+        toolDef(
+            name = "list_skills",
+            description = "查看「技能工坊」里当前所有已沉淀的自定义技能列表、参数与运行次数。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "run_skill",
+            description = "调用执行「技能工坊」中指定的自定义技能（支持传参替换 {{占位符}}）。",
+            properties = buildJsonObject {
+                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能的 id 或名称") }
+                putJsonObject("params_json") { put("type", "string"); put("description", "JSON 对象字符串形式的参数，如 {\"city\":\"Beijing\"}") }
+            },
+            required = listOf("skill_id_or_name")
+        ),
+        toolDef(
+            name = "learn_experience",
+            description = "【自我进化】将执行中发现的 App 避坑规律、高效操作技巧或用户偏好写入自我进化经验库，后续任务会自动优先遵守。",
+            properties = buildJsonObject {
+                putJsonObject("category") { put("type", "string"); put("description", "ACTION_TIP(操控技巧), STYLE_PREF(交互偏好), PITFALL(避坑指南) 之一") }
+                putJsonObject("content") { put("type", "string"); put("description", "精炼可执行的经验条目") }
+            },
+            required = listOf("category", "content")
         )
     )
 
@@ -369,6 +422,58 @@ class ToolRegistry(
                     }
                 }
             }
+            "create_skill" -> {
+                val skillName = args.str("name")
+                val skillDesc = args.str("description")
+                val skillType = runCatching {
+                    SkillType.valueOf(args.str("type", "PROMPT_TOOL").uppercase())
+                }.getOrDefault(SkillType.PROMPT_TOOL)
+                val schema = args.str("parameters_schema")
+                val content = args.str("content")
+                if (skillName.isBlank() || content.isBlank()) {
+                    "创建技能失败：name 和 content 不能为空"
+                } else {
+                    val created = skillRepository.createOrUpdateSkill(
+                        name = skillName,
+                        description = skillDesc.ifBlank { skillName },
+                        type = skillType,
+                        parametersSchema = schema,
+                        content = content
+                    )
+                    "已创建/更新自定义技能「${created.name}」(id=${created.id}, 类型=${created.type.label}, v${created.version})"
+                }
+            }
+            "update_skill" -> {
+                val target = args.str("skill_id_or_name")
+                val existing = skillRepository.findByNameOrId(target)
+                if (existing == null) {
+                    "未找到要更新的技能：$target"
+                } else {
+                    val updated = skillRepository.createOrUpdateSkill(
+                        name = args.str("name").ifBlank { existing.name },
+                        description = args.str("description").ifBlank { existing.description },
+                        type = existing.type,
+                        parametersSchema = args.str("parameters_schema").ifBlank { existing.parametersSchema },
+                        content = args.str("content").ifBlank { existing.content },
+                        existingId = existing.id
+                    )
+                    "已迭代升级技能「${updated.name}」至 v${updated.version}"
+                }
+            }
+            "list_skills" -> skillRepository.buildSkillsSummary(maxItems = 30)
+            "run_skill" -> executeCustomSkill(args)
+            "learn_experience" -> {
+                val cat = runCatching {
+                    LessonCategory.valueOf(args.str("category", "ACTION_TIP").uppercase())
+                }.getOrDefault(LessonCategory.ACTION_TIP)
+                val content = args.str("content")
+                if (content.isBlank()) {
+                    "经验内容不能为空"
+                } else {
+                    evolutionRepository.addLesson(cat, content, source = "agent")
+                    "已写入自我进化经验库：[${cat.label}] $content"
+                }
+            }
             else -> "未知工具: $name"
         }
     }
@@ -389,6 +494,48 @@ class ToolRegistry(
             "open_app", "open_url", "click_node", "click_text",
             "tap_screen", "input_text", "swipe_screen", "global_action", "wait_seconds"
         )
+    }
+
+    private suspend fun executeCustomSkill(args: JsonObject): String {
+        val target = args.str("skill_id_or_name")
+        val skill = skillRepository.findByNameOrId(target)
+            ?: return "未找到技能：$target。可先调用 list_skills 查看可用技能。"
+
+        val paramsObj = when (val nested = args["params"]) {
+            is JsonObject -> nested
+            else -> runCatching {
+                json.decodeFromString<JsonObject>(args.str("params_json", "{}").ifBlank { "{}" })
+            }.getOrDefault(buildJsonObject {})
+        }
+        val paramMap = paramsObj.mapValues { (_, v) ->
+            (v as? JsonPrimitive)?.content ?: v.toString()
+        }
+
+        val rendered = SkillRepository.renderTemplate(skill.content, paramMap).trim()
+        skillRepository.incrementRunCount(skill.id)
+
+        return when (skill.type) {
+            SkillType.HTTP_TEMPLATE -> {
+                val lines = rendered.lines()
+                val firstLine = lines.firstOrNull().orEmpty().trim()
+                val (method, url) = when {
+                    firstLine.startsWith("POST ", ignoreCase = true) ->
+                        "POST" to firstLine.substring(5).trim()
+                    firstLine.startsWith("GET ", ignoreCase = true) ->
+                        "GET" to firstLine.substring(4).trim()
+                    else -> "GET" to firstLine
+                }
+                val safeUrl = url.replace(" ", "%20")
+                val bodyIdx = rendered.indexOf("BODY:", ignoreCase = true)
+                val body = if (bodyIdx >= 0) rendered.substring(bodyIdx + 5).trim() else ""
+                val resp = httpRequest(safeUrl, method, body)
+                "技能「${skill.name}」执行结果：\n$resp"
+            }
+            SkillType.WORKFLOW_PLAYBOOK, SkillType.PROMPT_TOOL -> {
+                "【已激活自建技能「${skill.name}」(v${skill.version}, ${skill.type.label})】\n" +
+                    "请严格按下列已渲染模板/操作步骤执行并给出最终结果：\n\n$rendered"
+            }
+        }
     }
 
     private suspend fun fetchWebpage(url: String): String = withContext(Dispatchers.IO) {
