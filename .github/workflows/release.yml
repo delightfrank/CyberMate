@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -31,3 +33,65 @@ jobs:
         with:
           files: CyberMate-${{ github.ref_name }}.apk
           generate_release_notes: true
+      - name: Sync Tag, Release & APK to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "未配置 GITEE_TOKEN Secret，已跳过自动创建 Gitee Release。如需自动上传 APK 到 Gitee，请配置 GITEE_TOKEN。"
+            exit 0
+          fi
+
+          git remote add gitee "https://struggle2025:${GITEE_TOKEN}@gitee.com/struggle2025/CyberMate.git" || true
+          git push gitee "refs/tags/${TAG_NAME}" --force
+
+          python3 - << 'PYEOF'
+          import json, os, urllib.request, urllib.error, subprocess
+
+          token = os.environ["GITEE_TOKEN"]
+          tag = os.environ["TAG_NAME"]
+          owner, repo = "struggle2025", "CyberMate"
+          apk_file = f"CyberMate-{tag}.apk"
+
+          commit_sha = subprocess.check_output(["git", "rev-parse", tag]).decode().strip()
+          body = f"CyberMate {tag} 自动同步发行版（同步自 GitHub Release）。"
+
+          def request_json(method, url, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              req = urllib.request.Request(url, data=data, method=method)
+              req.add_header("Content-Type", "application/json; charset=utf-8")
+              req.add_header("User-Agent", "CyberMate-CI")
+              with urllib.request.urlopen(req) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          release_id = None
+          try:
+              existing = request_json("GET", f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/tags/{tag}?access_token={token}")
+              release_id = existing.get("id")
+          except urllib.error.HTTPError:
+              pass
+
+          if release_id is None:
+              created = request_json(
+                  "POST",
+                  f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases",
+                  {
+                      "access_token": token,
+                      "tag_name": tag,
+                      "name": f"CyberMate {tag}",
+                      "body": body,
+                      "prerelease": False,
+                      "target_commitish": commit_sha
+                  }
+              )
+              release_id = created["id"]
+
+          print(f"Gitee Release ID: {release_id}")
+          subprocess.check_call([
+              "curl", "-fsSL", "-X", "POST",
+              f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files?access_token={token}",
+              "-F", f"file=@{apk_file}"
+          ])
+          print("Successfully attached APK to Gitee Release.")
+          PYEOF

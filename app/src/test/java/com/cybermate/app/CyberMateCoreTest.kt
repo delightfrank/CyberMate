@@ -6,6 +6,7 @@ import com.cybermate.app.data.PetRepository
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.PetMood
+import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.update.UpdateManager
 import org.junit.Assert.assertEquals
@@ -79,5 +80,7 @@ class CyberMateCoreTest {
         val info = UpdateManager.parseReleaseJson(sampleJson)
         assertEquals("0.2.0", info.versionName)
         assertTrue(info.apkDownloadUrl.endsWith(".apk"))
+        assertEquals("struggle2025/CyberMate", UpdateSource.GITEE.defaultRepo)
+        assertEquals("delightfrank/CyberMate", UpdateSource.GITHUB.defaultRepo)
     }
 }
