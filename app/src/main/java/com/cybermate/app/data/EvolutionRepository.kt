@@ -11,13 +11,14 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 
-class EvolutionRepository(private val context: Context) {
+class EvolutionRepository(private val file: File) {
+    constructor(context: Context) : this(File(context.filesDir, "playbook.json"))
+
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
         encodeDefaults = true
     }
-    private val file = File(context.filesDir, "playbook.json")
 
     private val _lessons = MutableStateFlow<List<EvolutionLesson>>(loadInitial())
     val lessons: StateFlow<List<EvolutionLesson>> = _lessons.asStateFlow()
@@ -29,12 +30,17 @@ class EvolutionRepository(private val context: Context) {
         }.getOrElse { emptyList() }
     }
 
+    private fun persistToFile(list: List<EvolutionLesson>) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(json.encodeToString(list))
+        }
+    }
+
     @Synchronized
     private fun saveList(list: List<EvolutionLesson>) {
         _lessons.value = list
-        runCatching {
-            file.writeText(json.encodeToString(list))
-        }
+        persistToFile(list)
     }
 
     @Synchronized
