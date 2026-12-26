@@ -176,10 +176,14 @@ class UpdateManager {
         fun parseReleaseJson(rawJson: String): ReleaseInfo {
             val dto = json.decodeFromString<ReleaseApiDto>(rawJson)
             val version = dto.tagName.trim().removePrefix("v").removePrefix("V")
-            val apkUrl = dto.assets.firstOrNull {
+            val assetApkUrl = dto.assets.firstOrNull {
                 it.name.endsWith(".apk", ignoreCase = true) ||
                     it.browserDownloadUrl.endsWith(".apk", ignoreCase = true)
             }?.browserDownloadUrl.orEmpty()
+            val bodyApkUrl = if (assetApkUrl.isNotBlank()) "" else {
+                Regex("""https://[^\s)]+\.apk""").find(dto.body)?.value.orEmpty()
+            }
+            val apkUrl = assetApkUrl.ifBlank { bodyApkUrl }
 
             return ReleaseInfo(
                 tagName = dto.tagName,
