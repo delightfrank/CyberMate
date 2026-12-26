@@ -51,19 +51,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PermissionItemStatus
-import com.cybermate.app.ui.theme.ChatBg
-import com.cybermate.app.ui.theme.ChatBorder
-import com.cybermate.app.ui.theme.ChatSurface
-import com.cybermate.app.ui.theme.ChatSurfaceElevated
-import com.cybermate.app.ui.theme.ChatTextPrimary
-import com.cybermate.app.ui.theme.ChatTextSecondary
-import com.cybermate.app.ui.theme.CyberAmber
-import com.cybermate.app.ui.theme.CyberGreen
+import com.cybermate.app.ui.theme.AppTheme
 
 @Composable
 fun PermissionsScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val colors = AppTheme.colors
     var items by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -91,14 +85,14 @@ fun PermissionsScreen() {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ChatBg)
+            .background(colors.bg)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                border = BorderStroke(1.dp, ChatBorder),
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.dp, colors.border),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -107,7 +101,7 @@ fun PermissionsScreen() {
                         Icon(
                             Icons.Default.Lock,
                             contentDescription = null,
-                            tint = if (grantedCount == items.size) CyberGreen else CyberAmber,
+                            tint = if (grantedCount == items.size) colors.green else colors.amber,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -115,21 +109,21 @@ fun PermissionsScreen() {
                             text = "系统授权进度 $grantedCount / ${items.size}",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = ChatTextPrimary
+                            color = colors.textPrimary
                         )
                     }
                     Spacer(Modifier.height(10.dp))
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                        color = if (grantedCount == items.size) CyberGreen else CyberAmber,
-                        trackColor = ChatSurfaceElevated
+                        color = if (grantedCount == items.size) colors.green else colors.amber,
+                        trackColor = colors.surfaceElevated
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "CyberMate 的后台自动化、更新安装与打开第三方应用需要以下系统授权，全部仅在本地运行。",
                         fontSize = 12.sp,
-                        color = ChatTextSecondary,
+                        color = colors.textSecondary,
                         lineHeight = 18.sp
                     )
                 }
@@ -160,8 +154,8 @@ fun PermissionsScreen() {
 
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                border = BorderStroke(1.dp, ChatBorder),
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.dp, colors.border),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -170,25 +164,25 @@ fun PermissionsScreen() {
                         text = "国产手机额外提示（小米 / 华为 / OPPO / vivo）",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = ChatTextPrimary
+                        color = colors.textPrimary
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "若遇到“无法打开某应用”或“后台定时未触发”，请在系统应用详情中手动允许「读取应用列表」、「后台弹出界面」与「自启动」。",
                         fontSize = 12.sp,
-                        color = ChatTextSecondary,
+                        color = colors.textSecondary,
                         lineHeight = 18.sp
                     )
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = { PermissionHelper.openAppDetailsSettings(context) },
-                        border = BorderStroke(1.dp, ChatBorder),
+                        border = BorderStroke(1.dp, colors.border),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("打开系统应用详情页", color = ChatTextPrimary)
+                        Text("打开系统应用详情页", color = colors.textPrimary)
                     }
                 }
             }
@@ -202,9 +196,10 @@ private fun PermissionCard(
     item: PermissionItemStatus,
     onAction: () -> Unit
 ) {
+    val colors = AppTheme.colors
     Card(
-        colors = CardDefaults.cardColors(containerColor = ChatSurface),
-        border = BorderStroke(1.dp, ChatBorder),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.border),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -218,11 +213,11 @@ private fun PermissionCard(
                     text = item.title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = ChatTextPrimary,
+                    color = colors.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 Surface(
-                    color = if (item.isGranted) CyberGreen.copy(alpha = 0.16f) else CyberAmber.copy(alpha = 0.16f),
+                    color = if (item.isGranted) colors.green.copy(alpha = 0.16f) else colors.amber.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
@@ -233,7 +228,7 @@ private fun PermissionCard(
                             Icon(
                                 Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = CyberGreen,
+                                tint = colors.green,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(4.dp))
@@ -241,7 +236,7 @@ private fun PermissionCard(
                         Text(
                             text = if (item.isGranted) "已授权" else "待开启",
                             fontSize = 11.sp,
-                            color = if (item.isGranted) CyberGreen else CyberAmber,
+                            color = if (item.isGranted) colors.green else colors.amber,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -251,7 +246,7 @@ private fun PermissionCard(
             Text(
                 text = item.description,
                 fontSize = 13.sp,
-                color = ChatTextSecondary,
+                color = colors.textSecondary,
                 lineHeight = 18.sp
             )
             if (!item.isGranted) {
@@ -260,8 +255,8 @@ private fun PermissionCard(
                     Button(
                         onClick = onAction,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = ChatTextPrimary,
-                            contentColor = ChatBg
+                            containerColor = colors.accent,
+                            contentColor = colors.onAccent
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()

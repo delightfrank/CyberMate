@@ -41,12 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.UserProfile
-import com.cybermate.app.ui.theme.ChatBg
-import com.cybermate.app.ui.theme.ChatBorder
-import com.cybermate.app.ui.theme.ChatSurface
-import com.cybermate.app.ui.theme.ChatTextPrimary
-import com.cybermate.app.ui.theme.ChatTextSecondary
-import com.cybermate.app.ui.theme.CyberCyan
+import com.cybermate.app.ui.theme.AppTheme
 
 @Composable
 fun ProfileScreen(
@@ -56,13 +51,14 @@ fun ProfileScreen(
     onAddMemory: (String, MemoryCategory) -> Unit,
     onDeleteMemory: (String) -> Unit
 ) {
+    val colors = AppTheme.colors
     var editingProfile by remember(profile) { mutableStateOf(false) }
     var showAddMemory by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ChatBg)
+            .background(colors.bg)
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -74,35 +70,35 @@ fun ProfileScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("AI 眼中的你", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ChatTextPrimary)
-                    Text("对话中会自动提炼并更新你的习惯画像", fontSize = 12.sp, color = ChatTextSecondary)
+                    Text("AI 眼中的你", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                    Text("对话中会自动提炼并更新你的习惯画像", fontSize = 12.sp, color = colors.textSecondary)
                 }
                 TextButton(onClick = { editingProfile = true }) {
-                    Text("编辑", color = CyberCyan)
+                    Text("编辑", color = colors.cyan)
                 }
             }
         }
 
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                border = BorderStroke(1.dp, ChatBorder),
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.dp, colors.border),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ProfileRow("称呼", profile.nickname)
-                    HorizontalDivider(color = ChatBorder, thickness = 0.5.dp)
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
                     ProfileRow("作息规律", profile.sleepHabit)
-                    HorizontalDivider(color = ChatBorder, thickness = 0.5.dp)
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
                     ProfileRow("兴趣爱好", profile.interests)
-                    HorizontalDivider(color = ChatBorder, thickness = 0.5.dp)
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
                     ProfileRow("偏好习惯", profile.preferences)
-                    HorizontalDivider(color = ChatBorder, thickness = 0.5.dp)
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
                     ProfileRow("常驻环境", profile.frequentPlaces)
-                    HorizontalDivider(color = ChatBorder, thickness = 0.5.dp)
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
                     ProfileRow("沟通风格", profile.communicationStyle)
-                    HorizontalDivider(color = ChatBorder, thickness = 0.5.dp)
+                    HorizontalDivider(color = colors.border, thickness = 0.5.dp)
                     ProfileRow("近期关注", profile.recentFocus)
                 }
             }
@@ -114,9 +110,9 @@ fun ProfileScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("长期记忆库 (${memories.size})", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ChatTextPrimary)
+                Text("长期记忆库 (${memories.size})", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                 IconButton(onClick = { showAddMemory = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "新增记忆", tint = ChatTextPrimary)
+                    Icon(Icons.Default.Add, contentDescription = "新增记忆", tint = colors.textPrimary)
                 }
             }
         }
@@ -124,15 +120,15 @@ fun ProfileScreen(
         if (memories.isEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                    border = BorderStroke(1.dp, ChatBorder),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, colors.border),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         "暂无长期记忆。试着在对话里告诉搭子“记住我喝美式不加糖”，它会自动写入这里。",
                         fontSize = 13.sp,
-                        color = ChatTextSecondary,
+                        color = colors.textSecondary,
                         lineHeight = 19.sp,
                         modifier = Modifier.padding(16.dp)
                     )
@@ -141,8 +137,8 @@ fun ProfileScreen(
         } else {
             items(memories, key = { it.id }) { mem ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = ChatSurface),
-                    border = BorderStroke(1.dp, ChatBorder),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, colors.border),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -151,12 +147,12 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("[${mem.category.label}]", fontSize = 11.sp, color = CyberCyan)
+                            Text("[${mem.category.label}]", fontSize = 11.sp, color = colors.cyan)
                             Spacer(Modifier.height(3.dp))
-                            Text(mem.content, fontSize = 14.sp, color = ChatTextPrimary)
+                            Text(mem.content, fontSize = 14.sp, color = colors.textPrimary)
                         }
                         IconButton(onClick = { onDeleteMemory(mem.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "删除记忆", tint = ChatTextSecondary)
+                            Icon(Icons.Default.Delete, contentDescription = "删除记忆", tint = colors.textSecondary)
                         }
                     }
                 }
@@ -172,9 +168,9 @@ fun ProfileScreen(
         var focus by remember { mutableStateOf(profile.recentFocus) }
 
         AlertDialog(
-            containerColor = ChatSurface,
+            containerColor = colors.surface,
             onDismissRequest = { editingProfile = false },
-            title = { Text("编辑用户画像", color = ChatTextPrimary) },
+            title = { Text("编辑用户画像", color = colors.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = nickname, onValueChange = { nickname = it }, label = { Text("称呼") })
@@ -186,7 +182,7 @@ fun ProfileScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = ChatTextPrimary, contentColor = ChatBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     onClick = {
                         onSaveProfile(
                             profile.copy(
@@ -202,7 +198,7 @@ fun ProfileScreen(
                 ) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = { editingProfile = false }) { Text("取消", color = ChatTextSecondary) }
+                TextButton(onClick = { editingProfile = false }) { Text("取消", color = colors.textSecondary) }
             }
         )
     }
@@ -210,9 +206,9 @@ fun ProfileScreen(
     if (showAddMemory) {
         var text by remember { mutableStateOf("") }
         AlertDialog(
-            containerColor = ChatSurface,
+            containerColor = colors.surface,
             onDismissRequest = { showAddMemory = false },
-            title = { Text("手动写入长期记忆", color = ChatTextPrimary) },
+            title = { Text("手动写入长期记忆", color = colors.textPrimary) },
             text = {
                 OutlinedTextField(
                     value = text,
@@ -223,7 +219,7 @@ fun ProfileScreen(
             },
             confirmButton = {
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = ChatTextPrimary, contentColor = ChatBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     onClick = {
                         if (text.isNotBlank()) {
                             onAddMemory(text.trim(), MemoryCategory.FACT)
@@ -233,7 +229,7 @@ fun ProfileScreen(
                 ) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = { showAddMemory = false }) { Text("取消", color = ChatTextSecondary) }
+                TextButton(onClick = { showAddMemory = false }) { Text("取消", color = colors.textSecondary) }
             }
         )
     }
@@ -241,11 +237,12 @@ fun ProfileScreen(
 
 @Composable
 private fun ProfileRow(label: String, value: String) {
+    val colors = AppTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, fontSize = 13.sp, color = ChatTextSecondary)
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ChatTextPrimary)
+        Text(label, fontSize = 13.sp, color = colors.textSecondary)
+        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
     }
 }

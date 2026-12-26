@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.PersonaPreset
+import com.cybermate.app.model.ThemeMode
+import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.UpdateSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -23,6 +25,8 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
         val UPDATE_SOURCE = stringPreferencesKey("update_source")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val THEME_SKIN = stringPreferencesKey("theme_skin")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -30,6 +34,10 @@ class SettingsRepository(private val context: Context) {
         val preset = runCatching { PersonaPreset.valueOf(presetName) }.getOrDefault(PersonaPreset.TACTICAL_BUNNY)
         val sourceName = prefs[Keys.UPDATE_SOURCE] ?: UpdateSource.GITEE.name
         val updateSource = runCatching { UpdateSource.valueOf(sourceName) }.getOrDefault(UpdateSource.GITEE)
+        val themeModeName = prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name
+        val themeMode = runCatching { ThemeMode.valueOf(themeModeName) }.getOrDefault(ThemeMode.SYSTEM)
+        val themeSkinName = prefs[Keys.THEME_SKIN] ?: ThemeSkin.CLASSIC_MINIMAL.name
+        val themeSkin = runCatching { ThemeSkin.valueOf(themeSkinName) }.getOrDefault(ThemeSkin.CLASSIC_MINIMAL)
         ApiConfig(
             baseUrl = prefs[Keys.BASE_URL] ?: "https://api.deepseek.com/v1",
             apiKey = prefs[Keys.API_KEY] ?: "",
@@ -38,7 +46,9 @@ class SettingsRepository(private val context: Context) {
             personaPreset = preset,
             customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
             updateSource = updateSource,
-            updateRepo = prefs[Keys.UPDATE_REPO] ?: updateSource.defaultRepo
+            updateRepo = prefs[Keys.UPDATE_REPO] ?: updateSource.defaultRepo,
+            themeMode = themeMode,
+            themeSkin = themeSkin
         )
     }
 
@@ -54,6 +64,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CUSTOM_SYSTEM_PROMPT] = config.customSystemPrompt
             prefs[Keys.UPDATE_SOURCE] = config.updateSource.name
             prefs[Keys.UPDATE_REPO] = config.updateRepo.trim().ifBlank { config.updateSource.defaultRepo }
+            prefs[Keys.THEME_MODE] = config.themeMode.name
+            prefs[Keys.THEME_SKIN] = config.themeSkin.name
         }
     }
 }
