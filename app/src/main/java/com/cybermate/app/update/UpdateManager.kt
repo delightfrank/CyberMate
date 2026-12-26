@@ -86,6 +86,9 @@ class UpdateManager {
                     throw IllegalStateException("检查更新失败 (HTTP ${resp.code})")
                 }
                 val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank() || raw.trim() == "null") {
+                    return@use UpdateCheckResult(false, currentVersion, null)
+                }
                 val release = parseReleaseJson(raw)
                 val hasUpdate = compareVersions(currentVersion, release.versionName) < 0
                 UpdateCheckResult(hasUpdate, currentVersion, release)
