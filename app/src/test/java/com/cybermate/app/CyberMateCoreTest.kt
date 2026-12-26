@@ -9,6 +9,7 @@ import com.cybermate.app.model.PetMood
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.update.UpdateManager
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -82,5 +83,29 @@ class CyberMateCoreTest {
         assertTrue(info.apkDownloadUrl.endsWith(".apk"))
         assertEquals("struggle2025/CyberMate", UpdateSource.GITEE.defaultRepo)
         assertEquals("delightfrank/CyberMate", UpdateSource.GITHUB.defaultRepo)
+
+        val bodyFallbackJson = """
+            {
+              "tag_name": "v0.1.6",
+              "name": "CyberMate v0.1.6",
+              "body": "备用下载（GitHub）：https://github.com/delightfrank/CyberMate/releases/download/v0.1.6/CyberMate-v0.1.6.apk",
+              "html_url": "https://gitee.com/struggle2025/CyberMate/releases/tag/v0.1.6",
+              "assets": []
+            }
+        """.trimIndent()
+        val fallbackInfo = UpdateManager.parseReleaseJson(bodyFallbackJson)
+        assertEquals("0.1.6", fallbackInfo.versionName)
+        assertTrue(fallbackInfo.apkDownloadUrl.endsWith("CyberMate-v0.1.6.apk"))
+
+        val validApk = File.createTempFile("valid_test", ".apk").apply {
+            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+            deleteOnExit()
+        }
+        val htmlFake = File.createTempFile("fake_html", ".apk").apply {
+            writeText("<html>login</html>")
+            deleteOnExit()
+        }
+        assertTrue(UpdateManager.isValidApkFile(validApk))
+        assertFalse(UpdateManager.isValidApkFile(htmlFake))
     }
 }

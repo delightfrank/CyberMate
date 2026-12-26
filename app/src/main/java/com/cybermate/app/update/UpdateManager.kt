@@ -137,6 +137,10 @@ class UpdateManager {
                     }
                 }
                 onProgress(1f)
+                if (!isValidApkFile(targetFile)) {
+                    targetFile.delete()
+                    throw IllegalStateException("下载到的文件不是有效的 APK 安装包（可能被网络拦截或返回了登录页），请切换更新源后重试")
+                }
                 targetFile
             }
         }
@@ -193,6 +197,17 @@ class UpdateManager {
                 apkDownloadUrl = apkUrl,
                 htmlUrl = dto.htmlUrl
             )
+        }
+
+        fun isValidApkFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            return runCatching {
+                file.inputStream().use { input ->
+                    val b0 = input.read()
+                    val b1 = input.read()
+                    b0 == 0x50 && b1 == 0x4B // 'P', 'K'
+                }
+            }.getOrDefault(false)
         }
 
         fun compareVersions(current: String, latest: String): Int {
