@@ -31,8 +31,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.cybermate.app.model.PersonaPreset
 import com.cybermate.app.model.PetMood
-import com.cybermate.app.ui.theme.CyberCyan
-import com.cybermate.app.ui.theme.CyberPurple
+import com.cybermate.app.ui.theme.AppTheme
 import java.io.File
 
 @Composable
@@ -58,12 +57,13 @@ fun CyberPetAvatar(
         label = "glow"
     )
 
+    val colors = AppTheme.colors
     val ringColor = when (mood) {
-        PetMood.WORKING -> CyberCyan
-        PetMood.EXCITED -> Color(0xFF34D399)
-        PetMood.HUNGRY -> Color(0xFFFBBF24)
-        PetMood.SLEEPY -> CyberPurple
-        else -> Color(0xFF60A5FA)
+        PetMood.WORKING -> colors.cyan
+        PetMood.EXCITED -> colors.green
+        PetMood.HUNGRY -> colors.amber
+        PetMood.SLEEPY -> colors.purple
+        else -> colors.accent
     }
 
     Box(
@@ -73,7 +73,7 @@ fun CyberPetAvatar(
             .clip(CircleShape)
             .background(
                 Brush.radialGradient(
-                    listOf(ringColor.copy(alpha = 0.22f), Color(0xFF141824))
+                    listOf(ringColor.copy(alpha = 0.22f), colors.surfaceElevated)
                 )
             )
             .border(1.5.dp, ringColor.copy(alpha = glowAlpha), CircleShape),
@@ -141,13 +141,13 @@ fun CyberPetAvatar(
                     }
                     PetMood.WORKING -> {
                         drawRoundRect(
-                            color = CyberCyan,
+                            color = colors.cyan,
                             topLeft = Offset(cx - headR * 0.52f, eyeY - 4f),
                             size = Size(headR * 0.32f, 8f),
                             cornerRadius = CornerRadius(5f, 5f)
                         )
                         drawRoundRect(
-                            color = CyberCyan,
+                            color = colors.cyan,
                             topLeft = Offset(cx + headR * 0.20f, eyeY - 4f),
                             size = Size(headR * 0.32f, 8f),
                             cornerRadius = CornerRadius(5f, 5f)

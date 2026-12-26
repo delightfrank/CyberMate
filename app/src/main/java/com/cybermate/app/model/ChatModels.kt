@@ -10,8 +10,17 @@ data class ChatMessage(
     val id: String,
     val role: String, // "user", "assistant", "tool"
     val content: String = "",
+    val reasoning: String? = null,
     val toolLogs: List<ToolExecutionLog> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class ChatSession(
+    val id: String,
+    val title: String = "新对话",
+    val messages: List<ChatMessage> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -25,6 +34,7 @@ data class ToolExecutionLog(
 data class OpenAiMessageDto(
     val role: String,
     val content: String? = null,
+    @SerialName("reasoning_content") val reasoningContent: String? = null,
     @SerialName("tool_calls") val toolCalls: List<OpenAiToolCallDto>? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
     val name: String? = null
@@ -61,7 +71,8 @@ data class OpenAiChatRequest(
     val model: String,
     val messages: List<OpenAiMessageDto>,
     val tools: List<OpenAiToolDefDto>? = null,
-    val temperature: Double = 0.7
+    val temperature: Double = 0.7,
+    val stream: Boolean = false
 )
 
 @Serializable
@@ -76,6 +87,41 @@ data class OpenAiChoiceDto(
     val index: Int = 0,
     val message: OpenAiMessageDto? = null,
     @SerialName("finish_reason") val finishReason: String? = null
+)
+
+@Serializable
+data class OpenAiStreamChunkDto(
+    val choices: List<OpenAiStreamChoiceDto> = emptyList(),
+    val error: OpenAiErrorDto? = null
+)
+
+@Serializable
+data class OpenAiStreamChoiceDto(
+    val index: Int = 0,
+    val delta: OpenAiDeltaDto? = null,
+    @SerialName("finish_reason") val finishReason: String? = null
+)
+
+@Serializable
+data class OpenAiDeltaDto(
+    val role: String? = null,
+    val content: String? = null,
+    @SerialName("reasoning_content") val reasoningContent: String? = null,
+    @SerialName("tool_calls") val toolCalls: List<OpenAiToolCallDeltaDto>? = null
+)
+
+@Serializable
+data class OpenAiToolCallDeltaDto(
+    val index: Int = 0,
+    val id: String? = null,
+    val type: String? = null,
+    val function: OpenAiFunctionDeltaDto? = null
+)
+
+@Serializable
+data class OpenAiFunctionDeltaDto(
+    val name: String? = null,
+    val arguments: String? = null
 )
 
 @Serializable

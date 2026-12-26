@@ -32,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -79,6 +80,7 @@ fun SettingsScreen(
     var customPrompt by remember(config) { mutableStateOf(config.customSystemPrompt) }
     var updateSource by remember(config) { mutableStateOf(config.updateSource) }
     var updateRepo by remember(config) { mutableStateOf(config.updateRepo) }
+    var autoSelfEvolve by remember(config) { mutableStateOf(config.autoSelfEvolve) }
 
     fun currentEditedConfig(): ApiConfig = config.copy(
         baseUrl = baseUrl,
@@ -88,7 +90,8 @@ fun SettingsScreen(
         personaPreset = persona,
         customSystemPrompt = customPrompt,
         updateSource = updateSource,
-        updateRepo = updateRepo
+        updateRepo = updateRepo,
+        autoSelfEvolve = autoSelfEvolve
     )
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -310,6 +313,23 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("任务后自动复盘进化", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                        Text("复杂操作完成后自动总结新经验写入进化库", fontSize = 11.sp, color = colors.textSecondary)
+                    }
+                    Switch(
+                        checked = autoSelfEvolve,
+                        onCheckedChange = { checked ->
+                            autoSelfEvolve = checked
+                            onSaveConfig(currentEditedConfig().copy(autoSelfEvolve = checked))
+                        }
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         border = BorderStroke(1.dp, colors.border),

@@ -70,11 +70,17 @@ fun ChatScreen(
     deviceSnapshot: DeviceSnapshot,
     messages: List<ChatMessage>,
     isSending: Boolean,
+    streamingText: String = "",
+    streamingReasoning: String = "",
     liveProgress: String? = null,
+    evolutionNotice: String? = null,
     errorText: String?,
     showPetPanel: Boolean,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    onDismissEvolutionNotice: () -> Unit = {},
+    onRegenerate: () -> Unit = {},
+    onSaveAsSkill: (ChatMessage) -> Unit = {},
     onCopyText: (String) -> Unit = {},
     onPositiveFeedback: () -> Unit = {},
     onNegativeFeedback: (LessonCategory, String) -> Unit = { _, _ -> }
@@ -83,10 +89,16 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     var feedbackMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    val lastAssistantId = remember(messages) {
+        messages.lastOrNull { it.role == "assistant" }?.id
+    }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(messages.size, streamingText.length / 80) {
+        if (messages.isNotEmpty() || isSending) {
+            val targetIdx = if (isSending) messages.size else (messages.size - 1).coerceAtLeast(0)
+            if (targetIdx >= 0) {
+                runCatching { listState.animateScrollToItem(targetIdx) }
+            }
         }
     }
 
@@ -97,6 +109,32 @@ fun ChatScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
+        if (!evolutionNotice.isNullOrBlank()) {
+            Surface(
+                color = colors.purple.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.purple.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable { onDismissEvolutionNotice() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "🧬 $evolutionNotice",
+                        fontSize = 12.sp,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("知道了", fontSize = 11.sp, color = colors.purple, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         // 可折叠的搭子实时状态抽屉卡片（点击顶部栏搭子胶囊展开/收起）
         AnimatedVisibility(visible = showPetPanel) {
             Card(
@@ -175,6 +213,9 @@ fun ChatScreen(
                         ChatGptMessageItem(
                             message = msg,
                             petState = petState,
+                            isLastAssistant = !isSending && msg.id == lastAssistantId,
+                            onRegenerate = onRegenerate,
+                            onSaveAsSkill = { onSaveAsSkill(msg) },
                             onCopy = { onCopyText(msg.content) },
                             onThumbsUp = onPositiveFeedback,
                             onThumbsDown = { feedbackMessage = msg }
@@ -183,21 +224,48 @@ fun ChatScreen(
 
                     if (isSending) {
                         item {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 4.dp)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.cyan
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = liveProgress ?: "思考与调用工具中...",
-                                    fontSize = 13.sp,
-                                    color = colors.textSecondary
-                                )
+                                if (streamingReasoning.isNotBlank()) {
+                                    Surface(
+                                        color = colors.surface,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "💭 正在推理：\n${streamingReasoning.takeLast(500)}",
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp,
+                                            color = colors.textSecondary,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+                                if (streamingText.isNotBlank()) {
+                                    MarkdownText(
+                                        text = streamingText,
+                                        color = colors.textPrimary,
+                                        accentColor = colors.cyan,
+                                        codeBgColor = colors.codeBg,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.cyan
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = liveProgress ?: if (streamingText.isNotBlank()) "正在输出中..." else "思考与调用工具中...",
+                                        fontSize = 13.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -428,6 +496,9 @@ private fun WelcomeEmptyState(
 private fun ChatGptMessageItem(
     message: ChatMessage,
     petState: PetState,
+    isLastAssistant: Boolean,
+    onRegenerate: () -> Unit,
+    onSaveAsSkill: () -> Unit,
     onCopy: () -> Unit,
     onThumbsUp: () -> Unit,
     onThumbsDown: () -> Unit
@@ -435,6 +506,7 @@ private fun ChatGptMessageItem(
     val colors = AppTheme.colors
     val isUser = message.role == "user"
     var showTools by remember { mutableStateOf(false) }
+    var showReasoning by remember { mutableStateOf(false) }
     var actionHint by remember(message.id) { mutableStateOf<String?>(null) }
 
     if (isUser) {
@@ -473,6 +545,33 @@ private fun ChatGptMessageItem(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary
                 )
+            }
+
+            if (!message.reasoning.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.clickable { showReasoning = !showReasoning }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(
+                            text = "💭 深度思考过程（${if (showReasoning) "收起" else "展开"}）",
+                            fontSize = 11.sp,
+                            color = colors.purple
+                        )
+                        AnimatedVisibility(visible = showReasoning) {
+                            Text(
+                                text = message.reasoning,
+                                fontSize = 11.sp,
+                                color = colors.textSecondary,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             if (message.toolLogs.isNotEmpty()) {
@@ -552,6 +651,22 @@ private fun ChatGptMessageItem(
                     color = colors.textSecondary,
                     modifier = Modifier.clickable { onThumbsDown() }
                 )
+                if (isLastAssistant) {
+                    Text(
+                        text = "🔄 重试",
+                        fontSize = 11.sp,
+                        color = colors.textSecondary,
+                        modifier = Modifier.clickable { onRegenerate() }
+                    )
+                }
+                if (message.toolLogs.size >= 2) {
+                    Text(
+                        text = "⚡ 沉淀技能",
+                        fontSize = 11.sp,
+                        color = colors.cyan,
+                        modifier = Modifier.clickable { onSaveAsSkill() }
+                    )
+                }
                 if (!actionHint.isNullOrBlank()) {
                     Text(
                         text = actionHint!!,
