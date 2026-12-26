@@ -34,6 +34,7 @@ jobs:
           files: CyberMate-${{ github.ref_name }}.apk
           generate_release_notes: true
       - name: Sync Tag, Release & APK to Gitee
+        timeout-minutes: 5
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
@@ -63,12 +64,12 @@ jobs:
               req.add_header("Content-Type", "application/json; charset=utf-8")
               req.add_header("User-Agent", "CyberMate-CI")
               try:
-                  with urllib.request.urlopen(req) as resp:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
                       text = resp.read().decode("utf-8").strip()
                       return json.loads(text) if text else None
               except urllib.error.HTTPError as e:
                   err_body = e.read().decode("utf-8", errors="replace")
-                  print(f"HTTP {e.code} on {method} {url.split('?')[0]}: {err_body}", file=sys.stderr)
+                  print(f"HTTP {e.code} on {method} {url.split('?')[0]}: {err_body}", file=sys.stderr, flush=True)
                   raise
 
           release_id = None
@@ -83,6 +84,7 @@ jobs:
                   raise
 
           if release_id is None:
+              print(f"Creating Gitee Release for {tag}...", flush=True)
               created = request_json(
                   "POST",
                   f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases",
@@ -97,14 +99,19 @@ jobs:
               )
               release_id = created["id"]
 
-          print(f"Gitee Release ID: {release_id}")
+          print(f"Gitee Release ID: {release_id}", flush=True)
           if any(isinstance(a, dict) and a.get("name") == apk_file for a in existing_assets):
-              print(f"Asset {apk_file} already exists on Gitee Release, skipping upload.")
+              print(f"Asset {apk_file} already exists on Gitee Release, skipping upload.", flush=True)
           else:
+              print(f"Uploading {apk_file} to Gitee Release...", flush=True)
               subprocess.check_call([
-                  "curl", "-fsSL", "-X", "POST",
+                  "curl", "--http1.1", "-H", "Expect:",
+                  "--connect-timeout", "20", "--max-time", "180",
+                  "--retry", "2", "--retry-delay", "5",
+                  "-fsS", "-w", "\nHTTP %{http_code} | time=%{time_total}s\n",
+                  "-X", "POST",
                   f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files?access_token={token}",
                   "-F", f"file=@{apk_file}"
               ])
-              print("Successfully attached APK to Gitee Release.")
+              print("Successfully attached APK to Gitee Release.", flush=True)
           PYEOF
