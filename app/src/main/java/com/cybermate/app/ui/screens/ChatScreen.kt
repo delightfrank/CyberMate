@@ -1,9 +1,16 @@
 package com.cybermate.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +29,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,20 +54,30 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.DeviceSnapshot
+import com.cybermate.app.data.PreparedFile
+import com.cybermate.app.data.PreparedImage
+import com.cybermate.app.data.VoiceAssistantHelper
+import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.ChatMessage
+import kotlinx.coroutines.launch
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.PetState
 import com.cybermate.app.ui.components.CyberPetAvatar
@@ -70,13 +90,15 @@ fun ChatScreen(
     deviceSnapshot: DeviceSnapshot,
     messages: List<ChatMessage>,
     isSending: Boolean,
+    modelName: String = "",
+    voiceHelper: VoiceAssistantHelper? = null,
     streamingText: String = "",
     streamingReasoning: String = "",
     liveProgress: String? = null,
     evolutionNotice: String? = null,
     errorText: String?,
     showPetPanel: Boolean,
-    onSend: (String) -> Unit,
+    onSend: (String, List<PreparedImage>, List<PreparedFile>) -> Unit,
     onStop: () -> Unit,
     onDismissEvolutionNotice: () -> Unit = {},
     onRegenerate: () -> Unit = {},
@@ -85,10 +107,111 @@ fun ChatScreen(
     onPositiveFeedback: () -> Unit = {},
     onNegativeFeedback: (LessonCategory, String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = AppTheme.colors
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     var feedbackMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showAttachStrip by remember { mutableStateOf(false) }
+    val pendingImages = remember { mutableStateListOf<PreparedImage>() }
+    val pendingFiles = remember { mutableStateListOf<PreparedFile>() }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var localMediaError by remember { mutableStateOf<String?>(null) }
+    var isListening by remember { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            showAttachStrip = false
+            scope.launch {
+                AttachmentHelper.prepareImage(context, uri).fold(
+                    onSuccess = { img ->
+                        localMediaError = null
+                        pendingImages.add(img)
+                    },
+                    onFailure = { err -> localMediaError = err.message }
+                )
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            showAttachStrip = false
+            scope.launch {
+                AttachmentHelper.prepareImage(context, uri).fold(
+                    onSuccess = { img ->
+                        localMediaError = null
+                        pendingImages.add(img)
+                    },
+                    onFailure = { err -> localMediaError = err.message }
+                )
+            }
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            runCatching {
+                val (_, uri) = AttachmentHelper.createTempCameraFileAndUri(context)
+                pendingCameraUri = uri
+                cameraLauncher.launch(uri)
+            }.onFailure { localMediaError = "无法启动相机：${it.message}" }
+        } else {
+            localMediaError = "未授予相机权限，无法拍照识图"
+        }
+    }
+
+    val docLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            showAttachStrip = false
+            scope.launch {
+                AttachmentHelper.readTextFile(context, uri).fold(
+                    onSuccess = { file ->
+                        localMediaError = null
+                        pendingFiles.add(file)
+                    },
+                    onFailure = { err -> localMediaError = err.message }
+                )
+            }
+        }
+    }
+
+    val startVoiceInput = {
+        localMediaError = null
+        isListening = true
+        voiceHelper?.startListening(
+            onPartial = { partial -> input = partial },
+            onFinal = { finalText ->
+                isListening = false
+                if (finalText.isNotBlank()) input = finalText
+            },
+            onError = { errMsg ->
+                isListening = false
+                localMediaError = errMsg
+            }
+        )
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceInput()
+        } else {
+            localMediaError = "请授予麦克风权限后再使用语音输入"
+        }
+    }
+
     val lastAssistantId = remember(messages) {
         messages.lastOrNull { it.role == "assistant" }?.id
     }
@@ -200,7 +323,7 @@ fun ChatScreen(
                 WelcomeEmptyState(
                     petState = petState,
                     isSending = isSending,
-                    onPickPrompt = onSend
+                    onPickPrompt = { prompt -> onSend(prompt, emptyList(), emptyList()) }
                 )
             } else {
                 LazyColumn(
@@ -273,13 +396,120 @@ fun ChatScreen(
             }
         }
 
-        if (!errorText.isNullOrBlank()) {
+        val shownError = errorText?.takeIf { it.isNotBlank() } ?: localMediaError
+        if (!shownError.isNullOrBlank()) {
             Text(
-                text = errorText,
+                text = shownError,
                 color = colors.red,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
             )
+        }
+
+        // 待发送附件预览条 + 视觉模型友好提醒
+        if (pendingImages.isNotEmpty() || pendingFiles.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pendingImages.forEachIndexed { idx, img ->
+                        Surface(
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.cyan),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("🖼️ ${img.name.take(16)}", fontSize = 11.sp, color = colors.textPrimary)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "×",
+                                    fontSize = 13.sp,
+                                    color = colors.red,
+                                    modifier = Modifier.clickable { pendingImages.removeAt(idx) }
+                                )
+                            }
+                        }
+                    }
+                    pendingFiles.forEachIndexed { idx, f ->
+                        Surface(
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.purple),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("📄 ${f.name.take(16)}", fontSize = 11.sp, color = colors.textPrimary)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "×",
+                                    fontSize = 13.sp,
+                                    color = colors.red,
+                                    modifier = Modifier.clickable { pendingFiles.removeAt(idx) }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (pendingImages.isNotEmpty() && AttachmentHelper.isLikelyTextOnlyModel(modelName)) {
+                    Text(
+                        text = "提示：当前模型（$modelName）可能不支持识图，建议在设置中切换为多模态模型（如 GPT-4o / Qwen-VL / Gemini）。",
+                        fontSize = 11.sp,
+                        color = colors.amber
+                    )
+                }
+            }
+        }
+
+        // 多模态附件选择条（按需展开，零后台功耗）
+        AnimatedVisibility(visible = showAttachStrip) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(
+                    onClick = {
+                        val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (hasCam) {
+                            runCatching {
+                                val (_, uri) = AttachmentHelper.createTempCameraFileAndUri(context)
+                                pendingCameraUri = uri
+                                cameraLauncher.launch(uri)
+                            }.onFailure { localMediaError = "无法启动相机：${it.message}" }
+                        } else {
+                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    label = { Text("📷 拍照识图", fontSize = 12.sp, color = colors.textPrimary) }
+                )
+                AssistChip(
+                    onClick = {
+                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    label = { Text("🖼️ 相册图片", fontSize = 12.sp, color = colors.textPrimary) }
+                )
+                AssistChip(
+                    onClick = {
+                        docLauncher.launch(arrayOf("text/*", "application/json", "application/xml"))
+                    },
+                    label = { Text("📄 文本文件", fontSize = 12.sp, color = colors.textPrimary) }
+                )
+            }
         }
 
         // ChatGPT 风格底部悬浮胶囊输入栏
@@ -292,9 +522,27 @@ fun ChatScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surface,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { showAttachStrip = !showAttachStrip }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "添加附件",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -303,8 +551,8 @@ fun ChatScreen(
                 ) {
                     if (input.isEmpty()) {
                         Text(
-                            text = "给 ${petState.name} 发消息或下达任务…",
-                            color = colors.textSecondary,
+                            text = if (isListening) "正在聆听说话…" else "给 ${petState.name} 发消息、拍照或传文件…",
+                            color = if (isListening) colors.cyan else colors.textSecondary,
                             fontSize = 15.sp
                         )
                     }
@@ -317,8 +565,41 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                val canSend = !isSending && input.isNotBlank()
+                if (voiceHelper != null && !isSending) {
+                    Spacer(Modifier.width(4.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isListening) colors.red.copy(alpha = 0.2f) else colors.surface,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                if (isListening) {
+                                    voiceHelper.stopListening()
+                                    isListening = false
+                                } else {
+                                    val hasMic = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasMic) {
+                                        startVoiceInput()
+                                    } else {
+                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isListening) "⏹" else "🎤",
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                val canSend = !isSending && (input.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty())
                 Surface(
                     shape = CircleShape,
                     color = if (isSending || canSend) colors.accent else colors.border,
@@ -330,9 +611,14 @@ fun ChatScreen(
                                 onStop()
                             } else {
                                 val text = input.trim()
-                                if (text.isNotEmpty()) {
+                                val imgs = pendingImages.toList()
+                                val fls = pendingFiles.toList()
+                                if (text.isNotEmpty() || imgs.isNotEmpty() || fls.isNotEmpty()) {
                                     input = ""
-                                    onSend(text)
+                                    pendingImages.clear()
+                                    pendingFiles.clear()
+                                    showAttachStrip = false
+                                    onSend(text, imgs, fls)
                                 }
                             }
                         }
@@ -519,13 +805,35 @@ private fun ChatGptMessageItem(
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.widthIn(max = 290.dp)
             ) {
-                Text(
-                    text = message.content,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    color = colors.textPrimary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    if (message.attachments.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        ) {
+                            message.attachments.forEach { att ->
+                                Surface(
+                                    color = colors.surface,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    val icon = if (att.kind == AttachmentKind.IMAGE) "🖼️" else "📄"
+                                    Text(
+                                        text = "$icon ${att.name.take(16)}",
+                                        fontSize = 11.sp,
+                                        color = colors.cyan,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = message.content,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        color = colors.textPrimary
+                    )
+                }
             }
         }
     } else {

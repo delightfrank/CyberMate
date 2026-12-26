@@ -9,6 +9,7 @@ import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.LessonCategory
@@ -17,6 +18,7 @@ import com.cybermate.app.model.OpenAiFunctionDefDto
 import com.cybermate.app.model.OpenAiToolDefDto
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.TriggerType
+import com.cybermate.app.security.PrivacyGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -38,6 +40,7 @@ import java.util.concurrent.TimeUnit
 
 class ToolRegistry(
     private val deviceHelper: DeviceStatusHelper,
+    private val settingsRepository: SettingsRepository,
     private val memoryRepository: MemoryRepository,
     private val petRepository: PetRepository,
     private val automationRepository: AutomationRepository,
@@ -379,46 +382,98 @@ class ToolRegistry(
                     "- ${it.name} [${if (it.enabled) "启用" else "停用"}] (${it.triggerType.label} ${it.triggerValue})"
                 }
             }
-            "read_screen" -> withAccessibility { it.captureScreenSummary() }
-            "click_node" -> {
-                val id = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
-                if (id <= 0) "请提供有效的正整数 node_id" else withAccessibility { it.clickByNodeId(id) }
+            "read_screen" -> {
+                val cfg = settingsRepository.getConfig()
+                if (!cfg.allowAgentReadScreen) {
+                    "隐私设置已禁止读取屏幕内容，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    val raw = withAccessibility { it.captureScreenSummary() }
+                    if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(raw) else raw
+                }
             }
-            "click_text" -> withAccessibility { it.clickByText(args.str("text")) }
+            "click_node" -> {
+                if (!settingsRepository.getConfig().allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    val id = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
+                    if (id <= 0) "请提供有效的正整数 node_id" else withAccessibility { it.clickByNodeId(id) }
+                }
+            }
+            "click_text" -> {
+                if (!settingsRepository.getConfig().allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    withAccessibility { it.clickByText(args.str("text")) }
+                }
+            }
             "tap_screen" -> {
-                val x = args["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
-                val y = args["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
-                if (x <= 0f || y <= 0f) "请提供有效的正数坐标 (x, y)" else {
-                    ActionSafetyGuard.isHighRiskAction("tap($x,$y)") ?: withAccessibility { it.tapAt(x, y) }
+                if (!settingsRepository.getConfig().allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    val x = args["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
+                    val y = args["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
+                    if (x <= 0f || y <= 0f) "请提供有效的正数坐标 (x, y)" else {
+                        ActionSafetyGuard.isHighRiskAction("tap($x,$y)") ?: withAccessibility { it.tapAt(x, y) }
+                    }
                 }
             }
             "input_text" -> {
-                val text = args.str("text")
-                val nodeId = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull()
-                val submit = args["submit"]?.jsonPrimitive?.booleanOrNull ?: true
-                withAccessibility { it.inputText(text, nodeId, submit) }
+                if (!settingsRepository.getConfig().allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    val text = args.str("text")
+                    val nodeId = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull()
+                    val submit = args["submit"]?.jsonPrimitive?.booleanOrNull ?: true
+                    withAccessibility { it.inputText(text, nodeId, submit) }
+                }
             }
-            "swipe_screen" -> withAccessibility { it.swipe(args.str("direction", "up")) }
-            "global_action" -> withAccessibility { it.performGlobal(args.str("action", "back")) }
+            "swipe_screen" -> {
+                if (!settingsRepository.getConfig().allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    withAccessibility { it.swipe(args.str("direction", "up")) }
+                }
+            }
+            "global_action" -> {
+                if (!settingsRepository.getConfig().allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    withAccessibility { it.performGlobal(args.str("action", "back")) }
+                }
+            }
             "wait_seconds" -> {
                 val sec = (args["seconds"]?.jsonPrimitive?.content?.toIntOrNull() ?: 2).coerceIn(1, 5)
                 delay(sec * 1000L)
                 "已等待 $sec 秒"
             }
             "list_installed_apps" -> deviceHelper.listInstalledApps(args.str("keyword"))
-            "get_clipboard" -> deviceHelper.getClipboardText()
+            "get_clipboard" -> {
+                val cfg = settingsRepository.getConfig()
+                if (!cfg.allowAgentReadClipboard) {
+                    "隐私设置已禁止读取剪贴板，可在「设置 → 隐私安全」中重新开启。"
+                } else {
+                    val raw = deviceHelper.getClipboardText()
+                    if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(raw) else raw
+                }
+            }
             "set_clipboard" -> deviceHelper.setClipboardText(args.str("text"))
             "open_url" -> deviceHelper.openUrl(args.str("url"))
             "get_recent_notifications" -> {
-                val kw = args.str("keyword")
-                val limit = args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 10
-                val list = notificationRepository.query(limit, kw)
-                if (list.isEmpty()) {
-                    "暂无捕获到的通知（请确认已在「权限中心」开启通知使用权）"
+                val cfg = settingsRepository.getConfig()
+                if (!cfg.allowAgentReadNotifications) {
+                    "隐私设置已禁止读取系统通知记录，可在「设置 → 隐私安全」中重新开启。"
                 } else {
-                    list.joinToString("\n") { item ->
-                        val codePart = item.extractedCode?.let { " [提取: $it]" }.orEmpty()
-                        "- ${item.tag.emoji} [${item.appLabel}] ${item.title}: ${item.text}$codePart"
+                    val kw = args.str("keyword")
+                    val limit = args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 10
+                    val list = notificationRepository.query(limit, kw)
+                    if (list.isEmpty()) {
+                        "暂无捕获到的通知（请确认已在「权限中心」开启通知使用权）"
+                    } else {
+                        val joined = list.joinToString("\n") { item ->
+                            val codePart = item.extractedCode?.let { " [提取: $it]" }.orEmpty()
+                            "- ${item.tag.emoji} [${item.appLabel}] ${item.title}: ${item.text}$codePart"
+                        }
+                        if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(joined) else joined
                     }
                 }
             }

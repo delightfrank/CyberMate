@@ -73,6 +73,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cybermate.app.BuildConfig
 import com.cybermate.app.CyberMateApp
 import com.cybermate.app.data.PermissionHelper
+import com.cybermate.app.data.PreparedFile
+import com.cybermate.app.data.PreparedImage
+import com.cybermate.app.data.VoiceAssistantHelper
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.ThemeMode
@@ -122,6 +125,11 @@ fun MainScreen(app: CyberMateApp) {
     val evolutionNotice by app.agentEngine.latestEvolutionNotice.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = ApiConfig())
     val colors = AppTheme.colors
+    val voiceHelper = remember(context) { VoiceAssistantHelper(context.applicationContext) }
+
+    DisposableEffect(Unit) {
+        onDispose { voiceHelper.release() }
+    }
 
     var isSending by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf<String?>(null) }
@@ -154,15 +162,27 @@ fun MainScreen(app: CyberMateApp) {
         DrawerNavItem(5, "设置与更新", Icons.Default.Settings)
     )
 
-    fun dispatchChatPrompt(text: String) {
+    fun dispatchChatPrompt(
+        text: String,
+        images: List<PreparedImage> = emptyList(),
+        files: List<PreparedFile> = emptyList()
+    ) {
         selectedTab = 0
         chatError = null
         isSending = true
+        voiceHelper.stopSpeaking()
         scope.launch {
-            val res = app.agentEngine.sendUserMessage(text)
-            if (res.isFailure) {
-                chatError = res.exceptionOrNull()?.message ?: "发送失败"
-            }
+            val res = app.agentEngine.sendUserMessage(text, images, files)
+            res.fold(
+                onSuccess = { msg ->
+                    if (config.ttsAutoSpeak) {
+                        voiceHelper.speak(msg.content)
+                    }
+                },
+                onFailure = { err ->
+                    chatError = err.message ?: "发送失败"
+                }
+            )
             isSending = false
         }
     }
@@ -446,6 +466,8 @@ fun MainScreen(app: CyberMateApp) {
                         deviceSnapshot = deviceSnapshot,
                         messages = messages,
                         isSending = isSending,
+                        modelName = config.modelName,
+                        voiceHelper = voiceHelper,
                         streamingText = streamingText,
                         streamingReasoning = streamingReasoning,
                         liveProgress = liveProgress,
@@ -454,6 +476,7 @@ fun MainScreen(app: CyberMateApp) {
                         showPetPanel = showPetPanel,
                         onSend = ::dispatchChatPrompt,
                         onStop = {
+                            voiceHelper.stopSpeaking()
                             app.agentEngine.requestEmergencyStop()
                         },
                         onDismissEvolutionNotice = {
@@ -571,6 +594,10 @@ fun MainScreen(app: CyberMateApp) {
                         },
                         onPickAvatarUri = { uri ->
                             app.petRepository.setCustomAvatarUri(uri)
+                        },
+                        onClearAllData = {
+                            app.clearAllLocalData()
+                            testStatus = "已清空全部本地对话、记忆与进化数据"
                         },
                         onCheckUpdate = { source, repo ->
                             updateStatus = "正在从 ${source.label} 检查更新..."

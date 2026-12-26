@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.CapturedNotification
 import com.cybermate.app.model.ExecutionLog
@@ -112,6 +113,12 @@ fun AutomationScreen(
                                     fontSize = 12.sp,
                                     color = colors.cyan
                                 )
+                                if (rule.enabled) {
+                                    val nextHint = AutomationScheduler.formatNextTriggerLabel(rule.triggerType, rule.triggerValue)
+                                    if (nextHint.isNotBlank()) {
+                                        Text(nextHint, fontSize = 11.sp, color = colors.green)
+                                    }
+                                }
                             }
                             Switch(
                                 checked = rule.enabled,

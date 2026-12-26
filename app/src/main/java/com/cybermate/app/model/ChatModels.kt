@@ -2,8 +2,23 @@ package com.cybermate.app.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+
+@Serializable
+enum class AttachmentKind(val label: String) {
+    IMAGE("图片"),
+    FILE("文件")
+}
+
+@Serializable
+data class ChatAttachment(
+    val kind: AttachmentKind,
+    val name: String,
+    val previewText: String = "",
+    val localPath: String = ""
+)
 
 @Serializable
 data class ChatMessage(
@@ -11,6 +26,7 @@ data class ChatMessage(
     val role: String, // "user", "assistant", "tool"
     val content: String = "",
     val reasoning: String? = null,
+    val attachments: List<ChatAttachment> = emptyList(),
     val toolLogs: List<ToolExecutionLog> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -37,7 +53,8 @@ data class OpenAiMessageDto(
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     @SerialName("tool_calls") val toolCalls: List<OpenAiToolCallDto>? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
-    val name: String? = null
+    val name: String? = null,
+    @Transient val imageDataUrls: List<String> = emptyList()
 )
 
 @Serializable

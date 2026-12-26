@@ -13,6 +13,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -139,7 +145,7 @@ class OpenAiClient {
             temperature = 0.25,
             stream = stream
         )
-        val bodyStr = json.encodeToString(payload)
+        val bodyStr = serializeRequestJson(payload, json)
         return Request.Builder()
             .url(endpoint)
             .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
@@ -236,6 +242,54 @@ class OpenAiClient {
                 reasoningContent = reasoningBuf.toString().ifEmpty { null },
                 toolCalls = mergedTools
             )
+        }
+    }
+
+    companion object {
+        private val defaultJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            explicitNulls = false
+        }
+
+        fun serializeRequestJson(payload: OpenAiChatRequest, json: Json = defaultJson): String {
+            val hasImages = payload.messages.any { it.imageDataUrls.isNotEmpty() }
+            if (!hasImages) return json.encodeToString(payload)
+
+            val root = buildJsonObject {
+                put("model", payload.model)
+                put("temperature", payload.temperature)
+                put("stream", payload.stream)
+                payload.tools?.takeIf { it.isNotEmpty() }?.let { tools ->
+                    put("tools", json.encodeToJsonElement(tools))
+                }
+                put("messages", buildJsonArray {
+                    payload.messages.forEach { msg ->
+                        if (msg.imageDataUrls.isEmpty()) {
+                            add(json.encodeToJsonElement(msg))
+                        } else {
+                            add(buildJsonObject {
+                                put("role", msg.role)
+                                put("content", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("type", "text")
+                                        put("text", msg.content.orEmpty().ifBlank { "请分析我发送的图片内容。" })
+                                    })
+                                    msg.imageDataUrls.forEach { url ->
+                                        add(buildJsonObject {
+                                            put("type", "image_url")
+                                            putJsonObject("image_url") {
+                                                put("url", url)
+                                            }
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                    }
+                })
+            }
+            return json.encodeToString(JsonObject.serializer(), root)
         }
     }
 }
