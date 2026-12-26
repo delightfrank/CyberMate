@@ -47,14 +47,14 @@ jobs:
           git push gitee "refs/tags/${TAG_NAME}" --force
 
           python3 - << 'PYEOF'
-          import json, os, urllib.request, urllib.error, subprocess
+          import json, os, urllib.request, urllib.error, subprocess, sys
 
           token = os.environ["GITEE_TOKEN"]
           tag = os.environ["TAG_NAME"]
           owner, repo = "struggle2025", "CyberMate"
           apk_file = f"CyberMate-{tag}.apk"
 
-          commit_sha = subprocess.check_output(["git", "rev-parse", tag]).decode().strip()
+          commit_sha = subprocess.check_output(["git", "rev-parse", f"{tag}^{{commit}}"]).decode().strip()
           body = f"CyberMate {tag} 自动同步发行版（同步自 GitHub Release）。"
 
           def request_json(method, url, payload=None):
@@ -62,15 +62,25 @@ jobs:
               req = urllib.request.Request(url, data=data, method=method)
               req.add_header("Content-Type", "application/json; charset=utf-8")
               req.add_header("User-Agent", "CyberMate-CI")
-              with urllib.request.urlopen(req) as resp:
-                  return json.loads(resp.read().decode("utf-8"))
+              try:
+                  with urllib.request.urlopen(req) as resp:
+                      text = resp.read().decode("utf-8").strip()
+                      return json.loads(text) if text else None
+              except urllib.error.HTTPError as e:
+                  err_body = e.read().decode("utf-8", errors="replace")
+                  print(f"HTTP {e.code} on {method} {url.split('?')[0]}: {err_body}", file=sys.stderr)
+                  raise
 
           release_id = None
+          existing_assets = []
           try:
               existing = request_json("GET", f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/tags/{tag}?access_token={token}")
-              release_id = existing.get("id")
-          except urllib.error.HTTPError:
-              pass
+              if isinstance(existing, dict):
+                  release_id = existing.get("id")
+                  existing_assets = existing.get("assets") or []
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
 
           if release_id is None:
               created = request_json(
@@ -88,10 +98,13 @@ jobs:
               release_id = created["id"]
 
           print(f"Gitee Release ID: {release_id}")
-          subprocess.check_call([
-              "curl", "-fsSL", "-X", "POST",
-              f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files?access_token={token}",
-              "-F", f"file=@{apk_file}"
-          ])
-          print("Successfully attached APK to Gitee Release.")
+          if any(isinstance(a, dict) and a.get("name") == apk_file for a in existing_assets):
+              print(f"Asset {apk_file} already exists on Gitee Release, skipping upload.")
+          else:
+              subprocess.check_call([
+                  "curl", "-fsSL", "-X", "POST",
+                  f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files?access_token={token}",
+                  "-F", f"file=@{apk_file}"
+              ])
+              print("Successfully attached APK to Gitee Release.")
           PYEOF
