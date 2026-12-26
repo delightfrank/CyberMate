@@ -1,6 +1,7 @@
 package com.cybermate.app.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,6 +28,7 @@ class SettingsRepository(private val context: Context) {
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_SKIN = stringPreferencesKey("theme_skin")
+        val AUTO_SELF_EVOLVE = booleanPreferencesKey("auto_self_evolve")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -48,7 +50,8 @@ class SettingsRepository(private val context: Context) {
             updateSource = updateSource,
             updateRepo = prefs[Keys.UPDATE_REPO] ?: updateSource.defaultRepo,
             themeMode = themeMode,
-            themeSkin = themeSkin
+            themeSkin = themeSkin,
+            autoSelfEvolve = prefs[Keys.AUTO_SELF_EVOLVE] ?: true
         )
     }
 
@@ -66,6 +69,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.UPDATE_REPO] = config.updateRepo.trim().ifBlank { config.updateSource.defaultRepo }
             prefs[Keys.THEME_MODE] = config.themeMode.name
             prefs[Keys.THEME_SKIN] = config.themeSkin.name
+            prefs[Keys.AUTO_SELF_EVOLVE] = config.autoSelfEvolve
         }
     }
 }

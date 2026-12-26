@@ -12,13 +12,18 @@ import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.ChatMessage
+import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.ToolExecutionLog
 import com.cybermate.app.widget.CyberMateWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -36,8 +41,23 @@ class AgentEngine(
     private val floatingStopOverlay: FloatingStopOverlay
 ) {
     private val emergencyStopRequested = AtomicBoolean(false)
+    private val reflectionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _liveProgress = MutableStateFlow<String?>(null)
     val liveProgress: StateFlow<String?> = _liveProgress.asStateFlow()
+
+    private val _streamingText = MutableStateFlow("")
+    val streamingText: StateFlow<String> = _streamingText.asStateFlow()
+
+    private val _streamingReasoning = MutableStateFlow("")
+    val streamingReasoning: StateFlow<String> = _streamingReasoning.asStateFlow()
+
+    private val _latestEvolutionNotice = MutableStateFlow<String?>(null)
+    val latestEvolutionNotice: StateFlow<String?> = _latestEvolutionNotice.asStateFlow()
+
+    fun dismissEvolutionNotice() {
+        _latestEvolutionNotice.value = null
+    }
 
     fun requestEmergencyStop() {
         emergencyStopRequested.set(true)
@@ -52,6 +72,18 @@ class AgentEngine(
         )
         chatRepository.append(userMsg)
 
+        val config = settingsRepository.getConfig()
+        val history = chatRepository.messages.value.takeLast(14).map {
+            OpenAiMessageDto(role = it.role, content = it.content)
+        }
+        return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
+            chatRepository.append(assistantMsg)
+        }
+    }
+
+    suspend fun regenerateLastReply(): Result<ChatMessage> {
+        chatRepository.removeLastAssistantAndGetLastUserPrompt()
+            ?: return Result.failure(IllegalStateException("没有可重试的上一条提问"))
         val config = settingsRepository.getConfig()
         val history = chatRepository.messages.value.takeLast(14).map {
             OpenAiMessageDto(role = it.role, content = it.content)
@@ -88,13 +120,30 @@ class AgentEngine(
 
         try {
             val maxSteps = 16
+            var lastToolSig: String? = null
+            var sameSigCount = 0
+            var consecutiveUnchangedScreen = 0
+            var hadToolFailure = false
+
             for (step in 1..maxSteps) {
                 if (emergencyStopRequested.get()) {
                     return buildStoppedResult(executedLogs)
                 }
 
+                _streamingText.value = ""
+                _streamingReasoning.value = ""
                 val compactedMessages = compressStaleScreenSnapshots(workingMessages, keepLatest = 2)
-                val res = openAiClient.chatCompletion(config, compactedMessages, tools)
+                val res = if (isAutonomous) {
+                    openAiClient.chatCompletion(config, compactedMessages, tools)
+                } else {
+                    openAiClient.chatCompletionStream(
+                        config = config,
+                        messages = compactedMessages,
+                        tools = tools,
+                        onContentDelta = { delta -> _streamingText.value += delta },
+                        onReasoningDelta = { delta -> _streamingReasoning.value += delta }
+                    )
+                }
                 if (res.isFailure) {
                     val snap = deviceHelper.getSnapshot()
                     petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
@@ -110,11 +159,17 @@ class AgentEngine(
                     petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
                     CyberMateWidgetProvider.refreshAll(context)
 
+                    val finalAnswer = assistantDto.content.orEmpty().ifBlank { "（已完成操作）" }
+                    if (!isAutonomous && config.autoSelfEvolve && (executedLogs.size >= 3 || hadToolFailure)) {
+                        scheduleAutoReflection(config, executedLogs, finalAnswer)
+                    }
+
                     return Result.success(
                         ChatMessage(
                             id = UUID.randomUUID().toString(),
                             role = "assistant",
-                            content = assistantDto.content.orEmpty().ifBlank { "（已完成操作）" },
+                            content = finalAnswer,
+                            reasoning = assistantDto.reasoningContent?.takeIf { it.isNotBlank() },
                             toolLogs = executedLogs
                         )
                     )
@@ -135,11 +190,22 @@ class AgentEngine(
                         }
                     }
 
+                    val sig = "$toolName:${call.function.arguments}"
+                    if (sig == lastToolSig) {
+                        sameSigCount += 1
+                    } else {
+                        lastToolSig = sig
+                        sameSigCount = 1
+                    }
+
                     val a11yBefore = if (toolName in ToolRegistry.AUTO_OBSERVE_TOOLS) {
                         CyberMateAccessibilityService.instance?.captureScreenWithFingerprint()?.second
                     } else null
 
                     var resultText = toolRegistry.execute(toolName, call.function.arguments)
+                    if (resultText.contains("失败") || resultText.contains("异常") || resultText.startsWith("未找到")) {
+                        hadToolFailure = true
+                    }
 
                     if (toolName in ToolRegistry.AUTO_OBSERVE_TOOLS && !resultText.startsWith("安全护栏拦截")) {
                         val waitMs = when (toolName) {
@@ -151,11 +217,23 @@ class AgentEngine(
                         val service = CyberMateAccessibilityService.instance
                         if (service != null) {
                             val (screenSummary, afterFp) = service.captureScreenWithFingerprint()
-                            val changedHint = if (a11yBefore != null && a11yBefore == afterFp && toolName != "wait_seconds") {
+                            val screenUnchanged = a11yBefore != null && a11yBefore == afterFp && toolName != "wait_seconds"
+                            if (screenUnchanged) {
+                                consecutiveUnchangedScreen += 1
+                            } else {
+                                consecutiveUnchangedScreen = 0
+                            }
+                            val changedHint = if (screenUnchanged) {
                                 "\n⚠️ 提示：操作后界面无明显变化，可能未点中、被弹窗遮挡或需要滑动，请换用其他 #id 或坐标。"
                             } else ""
                             resultText = "$resultText$changedHint\n\n[最新屏幕状态]\n$screenSummary"
                         }
+                    } else {
+                        consecutiveUnchangedScreen = 0
+                    }
+
+                    if (sameSigCount >= 2 || consecutiveUnchangedScreen >= 2) {
+                        resultText += "\n⚠️ 策略纠偏提示：检测到连续重复动作或界面连续未变化，请立刻切换其他策略（如 swipe_screen 滑动、global_action(\"back\") 返回、点击弹窗关闭按钮，或改用直连快轨道工具），避免继续原地重复。"
                     }
 
                     executedLogs.add(
@@ -195,7 +273,46 @@ class AgentEngine(
             return Result.failure(e)
         } finally {
             _liveProgress.value = null
+            _streamingText.value = ""
+            _streamingReasoning.value = ""
             floatingStopOverlay.hide()
+        }
+    }
+
+    private fun scheduleAutoReflection(
+        config: ApiConfig,
+        executedLogs: List<ToolExecutionLog>,
+        finalAnswer: String
+    ) {
+        val traceSummary = executedLogs.takeLast(8).joinToString("\n") { log ->
+            "- ${log.toolName}(${log.arguments.take(60)}) -> ${log.result.lines().firstOrNull().orEmpty().take(90)}"
+        }
+        val prompt = """
+            你是赛博搭子的自我复盘模块。请回顾以下刚刚执行的任务轨迹，判断是否存在值得长期沉淀的一条新经验（避坑规律、App操控技巧或用户偏好）。
+            如果没有明显可复用的新经验，请严格只回复：NONE
+            如果有值得复用的新经验，请严格按此单行格式回复（不要解释或加多余前后缀）：
+            CATEGORY|简明可执行的单句经验（35字以内）
+            其中 CATEGORY 只能是 ACTION_TIP、PITFALL、STYLE_PREF 之一。
+
+            工具调用轨迹：
+            $traceSummary
+
+            最终回复摘要：${finalAnswer.take(160)}
+        """.trimIndent()
+
+        reflectionScope.launch {
+            runCatching {
+                val res = openAiClient.chatCompletion(
+                    config = config,
+                    messages = listOf(OpenAiMessageDto(role = "user", content = prompt)),
+                    tools = null
+                )
+                val raw = res.getOrNull()?.content.orEmpty()
+                parseReflectionLesson(raw)?.let { (category, lessonText) ->
+                    evolutionRepository.addLesson(category, lessonText, source = "auto_reflect")
+                    _latestEvolutionNotice.value = "自我复盘学到新经验：[${category.label}] $lessonText"
+                }
+            }
         }
     }
 
@@ -263,6 +380,22 @@ class AgentEngine(
     }
 
     companion object {
+        fun parseReflectionLesson(raw: String): Pair<LessonCategory, String>? {
+            val cleaned = raw.trim()
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            if (cleaned.isBlank() || cleaned.equals("NONE", ignoreCase = true)) return null
+            val firstLine = cleaned.lines().firstOrNull { it.contains('|') } ?: return null
+            val parts = firstLine.split('|', limit = 2)
+            if (parts.size != 2) return null
+            val catRaw = parts[0].trim().uppercase()
+            val text = parts[1].trim()
+            if (text.length < 4) return null
+            val category = runCatching { LessonCategory.valueOf(catRaw) }.getOrNull() ?: return null
+            return category to text
+        }
+
         fun compressStaleScreenSnapshots(
             messages: List<OpenAiMessageDto>,
             keepLatest: Int = 2

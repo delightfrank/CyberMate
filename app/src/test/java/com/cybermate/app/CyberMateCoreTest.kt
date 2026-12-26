@@ -4,17 +4,25 @@ import com.cybermate.app.accessibility.ActionSafetyGuard
 import com.cybermate.app.accessibility.ScreenNodeInfo
 import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.HtmlTextExtractor
+import com.cybermate.app.agent.OpenAiClient
 import com.cybermate.app.data.AppAliasMatcher
+import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.SkillRepository
+import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.EvolutionLesson
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.NotificationTag
+import com.cybermate.app.model.OpenAiDeltaDto
+import com.cybermate.app.model.OpenAiFunctionDeltaDto
 import com.cybermate.app.model.OpenAiMessageDto
+import com.cybermate.app.model.OpenAiStreamChoiceDto
+import com.cybermate.app.model.OpenAiStreamChunkDto
+import com.cybermate.app.model.OpenAiToolCallDeltaDto
 import com.cybermate.app.model.PetMood
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.ThemeSkin
@@ -289,5 +297,112 @@ class CyberMateCoreTest {
         val reloaded = EvolutionRepository(playbookFile)
         assertEquals(2, reloaded.lessons.value.size)
         assertEquals(2, reloaded.lessons.value.first { it.content == "结论优先" }.hitCount)
+    }
+
+    @Test
+    fun chatRepository_migratesLegacyAndManagesMultipleSessions() {
+        val tempDir = File.createTempFile("chat_sess_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val sessionsFile = File(tempDir, "chat_sessions.json").apply { deleteOnExit() }
+        val legacyFile = File(tempDir, "chat_history.json").apply {
+            writeText("""[{"id":"m1","role":"user","content":"查今日汇率与黄金价格","toolLogs":[],"timestamp":1000}]""")
+            deleteOnExit()
+        }
+
+        val repo = ChatRepository(sessionsFile, legacyFile)
+        assertEquals(1, repo.sessions.value.size)
+        assertEquals("查今日汇率与黄金价格", repo.sessions.value.first().title)
+        assertEquals(1, repo.messages.value.size)
+
+        val second = repo.newSession()
+        assertEquals(2, repo.sessions.value.size)
+        repo.append(ChatMessage(id = "u2", role = "user", content = "写个总结"))
+        repo.append(ChatMessage(id = "a2", role = "assistant", content = "初稿内容"))
+
+        val promptToRetry = repo.removeLastAssistantAndGetLastUserPrompt()
+        assertEquals("写个总结", promptToRetry)
+        assertEquals(1, repo.messages.value.size)
+
+        repo.deleteSession(second.id)
+        assertEquals(1, repo.sessions.value.size)
+        assertEquals(1, repo.messages.value.size)
+    }
+
+    @Test
+    fun openAiClient_sseAccumulatorMergesTextReasoningAndToolCalls() {
+        val acc = OpenAiClient.SseStreamAccumulator()
+        acc.ingest(
+            OpenAiStreamChunkDto(
+                choices = listOf(
+                    OpenAiStreamChoiceDto(
+                        delta = OpenAiDeltaDto(role = "assistant", reasoningContent = "先查状态，")
+                    )
+                )
+            )
+        )
+        acc.ingest(
+            OpenAiStreamChunkDto(
+                choices = listOf(
+                    OpenAiStreamChoiceDto(
+                        delta = OpenAiDeltaDto(reasoningContent = "再做总结", content = "结果")
+                    )
+                )
+            )
+        )
+        acc.ingest(
+            OpenAiStreamChunkDto(
+                choices = listOf(
+                    OpenAiStreamChoiceDto(
+                        delta = OpenAiDeltaDto(
+                            content = "如下",
+                            toolCalls = listOf(
+                                OpenAiToolCallDeltaDto(
+                                    index = 0,
+                                    id = "call_1",
+                                    function = OpenAiFunctionDeltaDto(name = "run_", arguments = "{\"name\":")
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        acc.ingest(
+            OpenAiStreamChunkDto(
+                choices = listOf(
+                    OpenAiStreamChoiceDto(
+                        delta = OpenAiDeltaDto(
+                            toolCalls = listOf(
+                                OpenAiToolCallDeltaDto(
+                                    index = 0,
+                                    function = OpenAiFunctionDeltaDto(name = "skill", arguments = "\"weather\"}")
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+
+        val merged = acc.buildMessage()
+        assertEquals("assistant", merged.role)
+        assertEquals("先查状态，再做总结", merged.reasoningContent)
+        assertEquals("结果如下", merged.content)
+        assertEquals(1, merged.toolCalls?.size)
+        assertEquals("call_1", merged.toolCalls?.first()?.id)
+        assertEquals("run_skill", merged.toolCalls?.first()?.function?.name)
+        assertEquals("{\"name\":\"weather\"}", merged.toolCalls?.first()?.function?.arguments)
+    }
+
+    @Test
+    fun agentEngine_parsesReflectionLessons() {
+        assertEquals(null, AgentEngine.parseReflectionLesson("NONE"))
+        assertEquals(null, AgentEngine.parseReflectionLesson("invalid text"))
+        val parsed = AgentEngine.parseReflectionLesson("PITFALL|遇到B站开屏广告优先点右上角跳过")
+        assertEquals(LessonCategory.PITFALL, parsed?.first)
+        assertEquals("遇到B站开屏广告优先点右上角跳过", parsed?.second)
     }
 }
