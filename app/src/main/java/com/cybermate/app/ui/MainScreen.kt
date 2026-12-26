@@ -13,10 +13,10 @@ import androidx.compose.material3.TextButton
 import com.cybermate.app.BuildConfig
 import com.cybermate.app.update.ReleaseInfo
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -74,13 +74,13 @@ fun MainScreen(app: CyberMateApp) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Chat, contentDescription = "搭子") },
+                    icon = { Icon(Icons.Default.Home, contentDescription = "搭子") },
                     label = { Text("搭子") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "自动化") },
+                    icon = { Icon(Icons.Default.Star, contentDescription = "自动化") },
                     label = { Text("自动化") }
                 )
                 NavigationBarItem(

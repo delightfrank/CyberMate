@@ -24,7 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -135,7 +135,7 @@ fun ChatScreen(
                     }
                 }
                 IconButton(onClick = onClear) {
-                    Icon(Icons.Default.DeleteSweep, contentDescription = "清空对话", tint = CyberMuted)
+                    Icon(Icons.Default.Delete, contentDescription = "清空对话", tint = CyberMuted)
                 }
             }
         }
