@@ -8,13 +8,18 @@ import com.cybermate.app.data.DeviceStatusHelper
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.PreparedFile
+import com.cybermate.app.data.PreparedImage
 import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.model.ApiConfig
+import com.cybermate.app.model.AttachmentKind
+import com.cybermate.app.model.ChatAttachment
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.ToolExecutionLog
+import com.cybermate.app.security.PrivacyGuard
 import com.cybermate.app.widget.CyberMateWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,17 +69,51 @@ class AgentEngine(
         floatingStopOverlay.hide()
     }
 
-    suspend fun sendUserMessage(userText: String): Result<ChatMessage> {
+    suspend fun sendUserMessage(
+        userText: String,
+        images: List<PreparedImage> = emptyList(),
+        files: List<PreparedFile> = emptyList()
+    ): Result<ChatMessage> {
+        val attachments = buildList {
+            images.forEach { img ->
+                add(ChatAttachment(AttachmentKind.IMAGE, img.name, localPath = img.localPath))
+            }
+            files.forEach { f ->
+                add(ChatAttachment(AttachmentKind.FILE, f.name, previewText = f.content.take(80)))
+            }
+        }
+        val cleanText = userText.trim().ifBlank {
+            when {
+                images.isNotEmpty() -> "请结合附带的图片回答或帮我处理。"
+                files.isNotEmpty() -> "请阅读并分析附带的文件内容。"
+                else -> ""
+            }
+        }
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = "user",
-            content = userText
+            content = cleanText,
+            attachments = attachments
         )
         chatRepository.append(userMsg)
 
         val config = settingsRepository.getConfig()
-        val history = chatRepository.messages.value.takeLast(14).map {
-            OpenAiMessageDto(role = it.role, content = it.content)
+        val recent = chatRepository.messages.value.takeLast(14)
+        val history = recent.mapIndexed { idx, msg ->
+            if (idx == recent.lastIndex && msg.id == userMsg.id) {
+                val fileSection = if (files.isNotEmpty()) {
+                    "\n\n" + files.joinToString("\n\n") { f ->
+                        "【用户上传文件：${f.name}】\n${f.content}"
+                    }
+                } else ""
+                OpenAiMessageDto(
+                    role = msg.role,
+                    content = msg.content + fileSection,
+                    imageDataUrls = images.map { it.dataUrl }
+                )
+            } else {
+                OpenAiMessageDto(role = msg.role, content = msg.content)
+            }
         }
         return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
             chatRepository.append(assistantMsg)
@@ -216,7 +255,12 @@ class AgentEngine(
                         delay(waitMs)
                         val service = CyberMateAccessibilityService.instance
                         if (service != null) {
-                            val (screenSummary, afterFp) = service.captureScreenWithFingerprint()
+                            val (rawSummary, afterFp) = service.captureScreenWithFingerprint()
+                            val screenSummary = if (config.privacyMaskEnabled) {
+                                PrivacyGuard.maskSensitiveText(rawSummary)
+                            } else {
+                                rawSummary
+                            }
                             val screenUnchanged = a11yBefore != null && a11yBefore == afterFp && toolName != "wait_seconds"
                             if (screenUnchanged) {
                                 consecutiveUnchangedScreen += 1

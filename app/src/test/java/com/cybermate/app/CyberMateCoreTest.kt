@@ -5,7 +5,9 @@ import com.cybermate.app.accessibility.ScreenNodeInfo
 import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.HtmlTextExtractor
 import com.cybermate.app.agent.OpenAiClient
+import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AppAliasMatcher
+import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
@@ -17,6 +19,7 @@ import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.NotificationTag
+import com.cybermate.app.model.OpenAiChatRequest
 import com.cybermate.app.model.OpenAiDeltaDto
 import com.cybermate.app.model.OpenAiFunctionDeltaDto
 import com.cybermate.app.model.OpenAiMessageDto
@@ -26,9 +29,11 @@ import com.cybermate.app.model.OpenAiToolCallDeltaDto
 import com.cybermate.app.model.PetMood
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.ThemeSkin
+import com.cybermate.app.model.TriggerType
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.notification.NotificationClassifier
+import com.cybermate.app.security.PrivacyGuard
 import com.cybermate.app.ui.components.MdSegment
 import com.cybermate.app.ui.components.parseMarkdownSegments
 import com.cybermate.app.ui.theme.resolvePalette
@@ -404,5 +409,71 @@ class CyberMateCoreTest {
         val parsed = AgentEngine.parseReflectionLesson("PITFALL|遇到B站开屏广告优先点右上角跳过")
         assertEquals(LessonCategory.PITFALL, parsed?.first)
         assertEquals("遇到B站开屏广告优先点右上角跳过", parsed?.second)
+    }
+
+    @Test
+    fun privacyGuard_masksSensitiveInfoAndDetectsSensitiveApps() {
+        assertTrue(PrivacyGuard.isSensitivePackage("com.eg.android.AlipayGphone"))
+        assertTrue(PrivacyGuard.isSensitivePackage("com.example.mobilebank"))
+        assertFalse(PrivacyGuard.isSensitivePackage("com.android.settings"))
+
+        val raw = "验证码为 582914，联系手机 13812345678，身份证 11010119900101123X，银行卡 6222021234567890"
+        val masked = PrivacyGuard.maskSensitiveText(raw)
+        assertFalse(masked.contains("582914"))
+        assertFalse(masked.contains("13812345678"))
+        assertFalse(masked.contains("11010119900101123X"))
+        assertFalse(masked.contains("6222021234567890"))
+        assertTrue(masked.contains("[已脱敏验证码]"))
+        assertTrue(masked.contains("138****5678"))
+    }
+
+    @Test
+    fun automationScheduler_computesNextDailyTrigger() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val sameDayTrigger = AutomationScheduler.computeNextDailyTriggerMillis("14:30", cal.timeInMillis)
+        val sameDayCal = java.util.Calendar.getInstance().apply { timeInMillis = sameDayTrigger }
+        assertEquals(26, sameDayCal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(14, sameDayCal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(30, sameDayCal.get(java.util.Calendar.MINUTE))
+
+        val nextDayTrigger = AutomationScheduler.computeNextDailyTriggerMillis("08:15", cal.timeInMillis)
+        val nextDayCal = java.util.Calendar.getInstance().apply { timeInMillis = nextDayTrigger }
+        assertEquals(27, nextDayCal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(8, nextDayCal.get(java.util.Calendar.HOUR_OF_DAY))
+
+        val label = AutomationScheduler.formatNextTriggerLabel(TriggerType.DAILY_TIME, "08:30", cal.timeInMillis)
+        assertTrue(label.startsWith("下次预计触发："))
+    }
+
+    @Test
+    fun openAiClient_serializesMultimodalVisionPayload() {
+        val req = OpenAiChatRequest(
+            model = "gpt-4o",
+            messages = listOf(
+                OpenAiMessageDto(role = "system", content = "sys"),
+                OpenAiMessageDto(
+                    role = "user",
+                    content = "图里有什么",
+                    imageDataUrls = listOf("data:image/jpeg;base64,AAAA")
+                )
+            ),
+            stream = true
+        )
+        val serialized = OpenAiClient.serializeRequestJson(req)
+        assertTrue(serialized.contains("\"type\":\"image_url\""))
+        assertTrue(serialized.contains("\"url\":\"data:image/jpeg;base64,AAAA\""))
+        assertTrue(serialized.contains("\"type\":\"text\""))
+        assertTrue(serialized.contains("图里有什么"))
+    }
+
+    @Test
+    fun attachmentHelper_detectsTextOnlyModels() {
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("deepseek-chat"))
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("qwen-plus"))
+        assertFalse(AttachmentHelper.isLikelyTextOnlyModel("gpt-4o-mini"))
+        assertFalse(AttachmentHelper.isLikelyTextOnlyModel("qwen-vl-max"))
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +70,7 @@ fun SettingsScreen(
     onSaveConfig: (ApiConfig) -> Unit,
     onTestConnection: (ApiConfig) -> Unit,
     onPickAvatarUri: (String?) -> Unit,
+    onClearAllData: () -> Unit = {},
     onCheckUpdate: (UpdateSource, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -81,6 +84,12 @@ fun SettingsScreen(
     var updateSource by remember(config) { mutableStateOf(config.updateSource) }
     var updateRepo by remember(config) { mutableStateOf(config.updateRepo) }
     var autoSelfEvolve by remember(config) { mutableStateOf(config.autoSelfEvolve) }
+    var privacyMaskEnabled by remember(config) { mutableStateOf(config.privacyMaskEnabled) }
+    var allowAgentReadScreen by remember(config) { mutableStateOf(config.allowAgentReadScreen) }
+    var allowAgentReadClipboard by remember(config) { mutableStateOf(config.allowAgentReadClipboard) }
+    var allowAgentReadNotifications by remember(config) { mutableStateOf(config.allowAgentReadNotifications) }
+    var ttsAutoSpeak by remember(config) { mutableStateOf(config.ttsAutoSpeak) }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     fun currentEditedConfig(): ApiConfig = config.copy(
         baseUrl = baseUrl,
@@ -91,7 +100,12 @@ fun SettingsScreen(
         customSystemPrompt = customPrompt,
         updateSource = updateSource,
         updateRepo = updateRepo,
-        autoSelfEvolve = autoSelfEvolve
+        autoSelfEvolve = autoSelfEvolve,
+        privacyMaskEnabled = privacyMaskEnabled,
+        allowAgentReadScreen = allowAgentReadScreen,
+        allowAgentReadClipboard = allowAgentReadClipboard,
+        allowAgentReadNotifications = allowAgentReadNotifications,
+        ttsAutoSpeak = ttsAutoSpeak
     )
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -349,6 +363,76 @@ fun SettingsScreen(
             }
         }
 
+        Text("隐私安全与语音偏好", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "所有数据仅存储在本地（API Key 已启用硬件 Keystore 加密，已关闭系统云备份）。",
+                    fontSize = 11.sp,
+                    color = colors.textSecondary
+                )
+                SettingsSwitchRow(
+                    title = "出站敏感信息自动脱敏",
+                    subtitle = "上传前自动打码手机号、身份证、银行卡与短信验证码",
+                    checked = privacyMaskEnabled,
+                    onCheckedChange = {
+                        privacyMaskEnabled = it
+                        onSaveConfig(currentEditedConfig().copy(privacyMaskEnabled = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "允许 Agent 读取与操作屏幕",
+                    subtitle = "关闭后将拦截无障碍读屏与模拟点击（敏感银行 App 始终屏蔽）",
+                    checked = allowAgentReadScreen,
+                    onCheckedChange = {
+                        allowAgentReadScreen = it
+                        onSaveConfig(currentEditedConfig().copy(allowAgentReadScreen = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "允许 Agent 读取剪贴板",
+                    subtitle = "关闭后模型无法调用 get_clipboard 获取粘贴板内容",
+                    checked = allowAgentReadClipboard,
+                    onCheckedChange = {
+                        allowAgentReadClipboard = it
+                        onSaveConfig(currentEditedConfig().copy(allowAgentReadClipboard = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "允许 Agent 读取系统通知摘要",
+                    subtitle = "关闭后模型无法查询取件码、账单与通知历史",
+                    checked = allowAgentReadNotifications,
+                    onCheckedChange = {
+                        allowAgentReadNotifications = it
+                        onSaveConfig(currentEditedConfig().copy(allowAgentReadNotifications = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "回复后语音朗读（TTS）",
+                    subtitle = "使用系统原生语音引擎按需朗读回复，零常驻后台耗电",
+                    checked = ttsAutoSpeak,
+                    onCheckedChange = {
+                        ttsAutoSpeak = it
+                        onSaveConfig(currentEditedConfig().copy(ttsAutoSpeak = it))
+                    }
+                )
+                OutlinedButton(
+                    border = BorderStroke(1.dp, colors.red.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = { showClearConfirm = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("一键清空本地隐私数据", color = colors.red, fontSize = 13.sp)
+                }
+            }
+        }
+
         Text("版本与在线更新", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
 
         Card(
@@ -405,5 +489,55 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            containerColor = colors.surface,
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("确认清空本地数据？", color = colors.textPrimary) },
+            text = {
+                Text(
+                    "将删除所有聊天记录、用户画像、长期记忆、通知记录与自我进化经验（保留 API 连接配置与内置示范技能），不可恢复。",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.red, contentColor = colors.onAccent),
+                    onClick = {
+                        onClearAllData()
+                        showClearConfirm = false
+                    }
+                ) { Text("确认清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+            Text(subtitle, fontSize = 11.sp, color = colors.textSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

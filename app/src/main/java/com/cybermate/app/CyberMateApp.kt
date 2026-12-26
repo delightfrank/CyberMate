@@ -50,6 +50,7 @@ class CyberMateApp : Application() {
         floatingStopOverlay = FloatingStopOverlay(this)
         toolRegistry = ToolRegistry(
             deviceHelper = deviceHelper,
+            settingsRepository = settingsRepository,
             memoryRepository = memoryRepository,
             petRepository = petRepository,
             automationRepository = automationRepository,
@@ -75,5 +76,14 @@ class CyberMateApp : Application() {
 
         val snap = deviceHelper.getSnapshot()
         petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
+        scheduler.rescheduleAllEnabled(automationRepository.rules.value)
+    }
+
+    fun clearAllLocalData() {
+        chatRepository.clearAllSessions()
+        memoryRepository.clearAll()
+        notificationRepository.clear()
+        skillRepository.resetToDefaults()
+        evolutionRepository.clearAll()
     }
 }

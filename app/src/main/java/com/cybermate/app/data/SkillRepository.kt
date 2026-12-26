@@ -155,6 +155,11 @@ class SkillRepository(private val file: File) {
         return true
     }
 
+    @Synchronized
+    fun resetToDefaults() {
+        saveList(seedBuiltInSamples())
+    }
+
     fun buildSkillsSummary(maxItems: Int = 15): String {
         val list = _skills.value.take(maxItems)
         if (list.isEmpty()) return "（暂无自定义技能，可使用 create_skill 为用户打造并沉淀新技能）"

@@ -173,6 +173,15 @@ class ChatRepository(
         }
     }
 
+    @Synchronized
+    fun clearAllSessions() {
+        val fresh = createEmptySession()
+        commitState(listOf(fresh), fresh.id)
+        if (legacyChatFile?.exists() == true) {
+            legacyChatFile.delete()
+        }
+    }
+
     companion object {
         private const val DEFAULT_TITLE = "新对话"
         private const val MAX_MESSAGES_PER_SESSION = 80
