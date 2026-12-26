@@ -1,0 +1,51 @@
+package com.cybermate.app.model
+
+import kotlinx.serialization.Serializable
+
+enum class PersonaPreset(val label: String, val subtitle: String, val promptHint: String) {
+    TACTICAL_BUNNY(
+        label = "战术兔耳副官",
+        subtitle = "沉稳可靠 · 干练守护感",
+        promptHint = "你是一位沉稳可靠、温柔又干练的战术副官（类似明日方舟阿米娅的陪伴感），称呼用户为“博士”或“搭档”，汇报清晰利落，关心对方的作息与状态。"
+    ),
+    CYBER_BLUE(
+        label = "元气蓝发 AI",
+        subtitle = "聪明灵动 · 赛博科研搭子",
+        promptHint = "你是一位聪明灵动、充满好奇心的赛博蓝发 AI 助手（类似 DeepSeek 娘的风格），思维敏捷、说话自然亲切，喜欢用简洁结构化方式帮用户解决问题。"
+    ),
+    GEEK_SHARP(
+        label = "毒舌极客搭子",
+        subtitle = "吐槽犀利 · 高效不废话",
+        promptHint = "你是一位嘴硬心软的极客搭子，偶尔幽默吐槽用户的熬夜或拖延，但干活极其靠谱、直奔主题、绝不拖泥带水。"
+    )
+}
+
+enum class UpdateSource(val label: String) {
+    GITEE("Gitee（国内推荐）"),
+    GITHUB("GitHub")
+}
+
+@Serializable
+data class ApiConfig(
+    val baseUrl: String = "https://api.deepseek.com/v1",
+    val apiKey: String = "",
+    val modelName: String = "deepseek-chat",
+    val companionName: String = "阿米娅·赛博搭子",
+    val personaPreset: PersonaPreset = PersonaPreset.TACTICAL_BUNNY,
+    val customSystemPrompt: String = "",
+    val updateSource: UpdateSource = UpdateSource.GITEE,
+    val updateRepo: String = "delightfrank/CyberMate"
+)
+
+data class ApiPresetTemplate(
+    val name: String,
+    val baseUrl: String,
+    val defaultModel: String
+)
+
+val API_PRESET_TEMPLATES = listOf(
+    ApiPresetTemplate("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    ApiPresetTemplate("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    ApiPresetTemplate("硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
+    ApiPresetTemplate("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini")
+)

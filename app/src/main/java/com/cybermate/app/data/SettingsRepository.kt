@@ -1,0 +1,59 @@
+package com.cybermate.app.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.cybermate.app.model.ApiConfig
+import com.cybermate.app.model.PersonaPreset
+import com.cybermate.app.model.UpdateSource
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "cybermate_settings")
+
+class SettingsRepository(private val context: Context) {
+    private object Keys {
+        val BASE_URL = stringPreferencesKey("base_url")
+        val API_KEY = stringPreferencesKey("api_key")
+        val MODEL_NAME = stringPreferencesKey("model_name")
+        val COMPANION_NAME = stringPreferencesKey("companion_name")
+        val PERSONA_PRESET = stringPreferencesKey("persona_preset")
+        val CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("custom_system_prompt")
+        val UPDATE_SOURCE = stringPreferencesKey("update_source")
+        val UPDATE_REPO = stringPreferencesKey("update_repo")
+    }
+
+    val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
+        val presetName = prefs[Keys.PERSONA_PRESET] ?: PersonaPreset.TACTICAL_BUNNY.name
+        val preset = runCatching { PersonaPreset.valueOf(presetName) }.getOrDefault(PersonaPreset.TACTICAL_BUNNY)
+        val sourceName = prefs[Keys.UPDATE_SOURCE] ?: UpdateSource.GITEE.name
+        val updateSource = runCatching { UpdateSource.valueOf(sourceName) }.getOrDefault(UpdateSource.GITEE)
+        ApiConfig(
+            baseUrl = prefs[Keys.BASE_URL] ?: "https://api.deepseek.com/v1",
+            apiKey = prefs[Keys.API_KEY] ?: "",
+            modelName = prefs[Keys.MODEL_NAME] ?: "deepseek-chat",
+            companionName = prefs[Keys.COMPANION_NAME] ?: "阿米娅·赛博搭子",
+            personaPreset = preset,
+            customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
+            updateSource = updateSource,
+            updateRepo = prefs[Keys.UPDATE_REPO] ?: "delightfrank/CyberMate"
+        )
+    }
+
+    suspend fun getConfig(): ApiConfig = configFlow.first()
+
+    suspend fun saveConfig(config: ApiConfig) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BASE_URL] = config.baseUrl.trim().trimEnd('/')
+            prefs[Keys.API_KEY] = config.apiKey.trim()
+            prefs[Keys.MODEL_NAME] = config.modelName.trim()
+            prefs[Keys.COMPANION_NAME] = config.companionName.trim().ifBlank { "阿米娅·赛博搭子" }
+            prefs[Keys.PERSONA_PRESET] = config.personaPreset.name
+            prefs[Keys.CUSTOM_SYSTEM_PROMPT] = config.customSystemPrompt
+            prefs[Keys.UPDATE_SOURCE] = config.updateSource.name
+            prefs[Keys.UPDATE_REPO] = config.updateRepo.trim().ifBlank { "delightfrank/CyberMate" }
+        }
+    }
+}
