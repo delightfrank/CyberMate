@@ -38,7 +38,7 @@ class SettingsRepository(private val context: Context) {
             personaPreset = preset,
             customSystemPrompt = prefs[Keys.CUSTOM_SYSTEM_PROMPT] ?: "",
             updateSource = updateSource,
-            updateRepo = prefs[Keys.UPDATE_REPO] ?: "delightfrank/CyberMate"
+            updateRepo = prefs[Keys.UPDATE_REPO] ?: updateSource.defaultRepo
         )
     }
 
@@ -53,7 +53,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PERSONA_PRESET] = config.personaPreset.name
             prefs[Keys.CUSTOM_SYSTEM_PROMPT] = config.customSystemPrompt
             prefs[Keys.UPDATE_SOURCE] = config.updateSource.name
-            prefs[Keys.UPDATE_REPO] = config.updateRepo.trim().ifBlank { "delightfrank/CyberMate" }
+            prefs[Keys.UPDATE_REPO] = config.updateRepo.trim().ifBlank { config.updateSource.defaultRepo }
         }
     }
 }
