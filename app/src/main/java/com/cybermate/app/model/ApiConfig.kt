@@ -20,9 +20,9 @@ enum class PersonaPreset(val label: String, val subtitle: String, val promptHint
     )
 }
 
-enum class UpdateSource(val label: String) {
-    GITEE("Gitee（国内推荐）"),
-    GITHUB("GitHub")
+enum class UpdateSource(val label: String, val defaultRepo: String) {
+    GITEE("Gitee（国内推荐）", "struggle2025/CyberMate"),
+    GITHUB("GitHub", "delightfrank/CyberMate")
 }
 
 @Serializable
@@ -34,7 +34,7 @@ data class ApiConfig(
     val personaPreset: PersonaPreset = PersonaPreset.TACTICAL_BUNNY,
     val customSystemPrompt: String = "",
     val updateSource: UpdateSource = UpdateSource.GITEE,
-    val updateRepo: String = "delightfrank/CyberMate"
+    val updateRepo: String = UpdateSource.GITEE.defaultRepo
 )
 
 data class ApiPresetTemplate(

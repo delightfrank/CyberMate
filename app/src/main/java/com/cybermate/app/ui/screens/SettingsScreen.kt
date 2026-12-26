@@ -224,7 +224,13 @@ fun SettingsScreen(
                 ) {
                     UpdateSource.entries.forEach { src ->
                         AssistChip(
-                            onClick = { updateSource = src },
+                            onClick = {
+                                val oldDefault = updateSource.defaultRepo
+                                updateSource = src
+                                if (updateRepo.isBlank() || updateRepo == oldDefault) {
+                                    updateRepo = src.defaultRepo
+                                }
+                            },
                             label = {
                                 Text(
                                     src.label,
