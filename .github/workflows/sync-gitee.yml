@@ -5,6 +5,10 @@ on:
     branches: [ main, develop ]
     tags: [ 'v*' ]
 
+concurrency:
+  group: sync-gitee
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
