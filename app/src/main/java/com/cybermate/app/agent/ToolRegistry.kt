@@ -1,9 +1,12 @@
 package com.cybermate.app.agent
 
+import com.cybermate.app.accessibility.ActionSafetyGuard
+import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.DeviceStatusHelper
 import com.cybermate.app.data.MemoryRepository
+import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.MemoryCategory
@@ -32,6 +35,7 @@ class ToolRegistry(
     private val memoryRepository: MemoryRepository,
     private val petRepository: PetRepository,
     private val automationRepository: AutomationRepository,
+    private val notificationRepository: NotificationRepository,
     private val scheduler: AutomationScheduler
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -120,11 +124,11 @@ class ToolRegistry(
                 putJsonObject("name") { put("type", "string"); put("description", "规则名称") }
                 putJsonObject("trigger_type") {
                     put("type", "string")
-                    put("description", "DAILY_TIME(每日定时), INTERVAL_HOURS(每隔N小时), BATTERY_LOW(低电量), CHARGING_CONNECTED(插电充电), MANUAL(手动)")
+                    put("description", "DAILY_TIME(每日定时), INTERVAL_HOURS(每隔N小时), BATTERY_LOW(低电量), CHARGING_CONNECTED(插电充电), NOTIFICATION_RECEIVED(收到指定通知), MANUAL(手动)")
                 }
                 putJsonObject("trigger_value") {
                     put("type", "string")
-                    put("description", "DAILY_TIME填HH:mm如08:30；INTERVAL_HOURS填小时数如4；其他可空")
+                    put("description", "DAILY_TIME填HH:mm如08:30；INTERVAL_HOURS填小时数如4；NOTIFICATION_RECEIVED填通知关键词如取件码/快递/消费；其他可空")
                 }
                 putJsonObject("action_prompt") {
                     put("type", "string")
@@ -137,6 +141,60 @@ class ToolRegistry(
             name = "list_automation_rules",
             description = "查看当前已创建的所有自动化规则及其开关状态。",
             properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "read_screen",
+            description = "读取手机当前最前端屏幕的界面应用与控件文本/坐标列表（需开启无障碍服务）。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "click_text",
+            description = "在当前屏幕上查找并点击包含指定文字的按钮或控件（受支付/删除等安全护栏保护）。",
+            properties = buildJsonObject {
+                putJsonObject("text") { put("type", "string"); put("description", "要点击的控件文字或描述") }
+            },
+            required = listOf("text")
+        ),
+        toolDef(
+            name = "tap_screen",
+            description = "点击屏幕上指定坐标 (x, y)，适合图标无文字时配合 read_screen 返回的坐标使用。",
+            properties = buildJsonObject {
+                putJsonObject("x") { put("type", "integer"); put("description", "屏幕 X 坐标") }
+                putJsonObject("y") { put("type", "integer"); put("description", "屏幕 Y 坐标") }
+            },
+            required = listOf("x", "y")
+        ),
+        toolDef(
+            name = "input_text",
+            description = "向当前屏幕的搜索框或输入框填入文字。",
+            properties = buildJsonObject {
+                putJsonObject("text") { put("type", "string"); put("description", "要输入的文本内容") }
+            },
+            required = listOf("text")
+        ),
+        toolDef(
+            name = "swipe_screen",
+            description = "在当前屏幕上下左右滑动（常用于浏览列表或翻页）。",
+            properties = buildJsonObject {
+                putJsonObject("direction") { put("type", "string"); put("description", "up, down, left, right 之一") }
+            },
+            required = listOf("direction")
+        ),
+        toolDef(
+            name = "global_action",
+            description = "执行系统级全局导航操作：back(返回), home(回桌面), recents(最近任务), notifications(下拉通知栏)。",
+            properties = buildJsonObject {
+                putJsonObject("action") { put("type", "string"); put("description", "back, home, recents, notifications 之一") }
+            },
+            required = listOf("action")
+        ),
+        toolDef(
+            name = "get_recent_notifications",
+            description = "查询最近捕获的系统通知（包含自动识别的快递取件码、验证码、消费账单与消息）。",
+            properties = buildJsonObject {
+                putJsonObject("keyword") { put("type", "string"); put("description", "可选过滤关键词，如 取件码、快递、微信、消费") }
+                putJsonObject("limit") { put("type", "integer"); put("description", "返回条数，默认 10") }
+            }
         )
     )
 
@@ -221,8 +279,46 @@ class ToolRegistry(
                     "- ${it.name} [${if (it.enabled) "启用" else "停用"}] (${it.triggerType.label} ${it.triggerValue})"
                 }
             }
+            "read_screen" -> withAccessibility { it.captureScreenSummary() }
+            "click_text" -> withAccessibility { it.clickByText(args.str("text")) }
+            "tap_screen" -> {
+                val x = args["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
+                val y = args["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
+                if (x <= 0f || y <= 0f) "请提供有效的正数坐标 (x, y)" else {
+                    ActionSafetyGuard.isHighRiskAction("tap($x,$y)") ?: withAccessibility { it.tapAt(x, y) }
+                }
+            }
+            "input_text" -> withAccessibility { it.inputText(args.str("text")) }
+            "swipe_screen" -> withAccessibility { it.swipe(args.str("direction", "up")) }
+            "global_action" -> withAccessibility { it.performGlobal(args.str("action", "back")) }
+            "get_recent_notifications" -> {
+                val kw = args.str("keyword")
+                val limit = args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 10
+                val list = notificationRepository.query(limit, kw)
+                if (list.isEmpty()) {
+                    "暂无捕获到的通知（请确认已在「权限中心」开启通知使用权）"
+                } else {
+                    list.joinToString("\n") { item ->
+                        val codePart = item.extractedCode?.let { " [提取: $it]" }.orEmpty()
+                        "- ${item.tag.emoji} [${item.appLabel}] ${item.title}: ${item.text}$codePart"
+                    }
+                }
+            }
             else -> "未知工具: $name"
         }
+    }
+
+    private inline fun withAccessibility(block: (CyberMateAccessibilityService) -> String): String {
+        val service = CyberMateAccessibilityService.instance
+            ?: return "未开启 CyberMate 无障碍服务，请引导用户前往「权限中心」开启无障碍服务后再试。"
+        return block(service)
+    }
+
+    companion object {
+        val GUI_TOOL_NAMES = setOf(
+            "read_screen", "click_text", "tap_screen",
+            "input_text", "swipe_screen", "global_action"
+        )
     }
 
     private suspend fun fetchWebpage(url: String): String = withContext(Dispatchers.IO) {

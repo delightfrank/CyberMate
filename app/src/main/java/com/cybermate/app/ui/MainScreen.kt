@@ -109,6 +109,7 @@ fun MainScreen(app: CyberMateApp) {
     val messages by app.chatRepository.messages.collectAsState()
     val rules by app.automationRepository.rules.collectAsState()
     val logs by app.automationRepository.logs.collectAsState()
+    val notifications by app.notificationRepository.notifications.collectAsState()
     val profile by app.memoryRepository.profile.collectAsState()
     val memories by app.memoryRepository.memories.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = ApiConfig())
@@ -332,6 +333,7 @@ fun MainScreen(app: CyberMateApp) {
                     1 -> AutomationScreen(
                         rules = rules,
                         logs = logs,
+                        notifications = notifications,
                         onToggle = { id, enabled ->
                             app.automationRepository.toggleRule(id, enabled)
                             app.automationRepository.getRule(id)?.let { app.scheduler.scheduleRule(it) }
@@ -352,7 +354,8 @@ fun MainScreen(app: CyberMateApp) {
                             )
                             app.automationRepository.addRule(rule)
                             app.scheduler.scheduleRule(rule)
-                        }
+                        },
+                        onClearNotifications = { app.notificationRepository.clear() }
                     )
                     2 -> ProfileScreen(
                         profile = profile,

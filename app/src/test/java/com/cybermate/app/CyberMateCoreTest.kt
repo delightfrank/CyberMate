@@ -1,13 +1,17 @@
 package com.cybermate.app
 
+import com.cybermate.app.accessibility.ActionSafetyGuard
+import com.cybermate.app.accessibility.ScreenNodeInfo
 import com.cybermate.app.agent.HtmlTextExtractor
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
+import com.cybermate.app.model.NotificationTag
 import com.cybermate.app.model.PetMood
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
+import com.cybermate.app.notification.NotificationClassifier
 import com.cybermate.app.update.UpdateManager
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -107,5 +111,35 @@ class CyberMateCoreTest {
         }
         assertTrue(UpdateManager.isValidApkFile(validApk))
         assertFalse(UpdateManager.isValidApkFile(htmlFake))
+    }
+
+    @Test
+    fun actionSafetyGuard_blocksPaymentAndFormatsNodes() {
+        val blocked = ActionSafetyGuard.isHighRiskAction("立即支付", "com.eg.android.AlipayGphone")
+        assertTrue(blocked != null && blocked.contains("安全护栏拦截"))
+        val safe = ActionSafetyGuard.isHighRiskAction("搜索", "com.android.settings")
+        assertEquals(null, safe)
+
+        val formatted = ActionSafetyGuard.formatScreenNodes(
+            "com.example.demo",
+            listOf(ScreenNodeInfo("搜索框", "", "EditText", true, true, 540, 220))
+        )
+        assertTrue(formatted.contains("com.example.demo"))
+        assertTrue(formatted.contains("[可点,可输入] @(540,220)"))
+    }
+
+    @Test
+    fun notificationClassifier_detectsPickupCodeVerificationAndPayment() {
+        val (tag1, code1) = NotificationClassifier.classify("菜鸟驿站", "您的包裹已到站，取件码：12-3-4567")
+        assertEquals(NotificationTag.PICKUP_CODE, tag1)
+        assertEquals("12-3-4567", code1)
+
+        val (tag2, code2) = NotificationClassifier.classify("短信", "您的登录验证码为 839201，5分钟内有效")
+        assertEquals(NotificationTag.VERIFICATION, tag2)
+        assertEquals("839201", code2)
+
+        val (tag3, amt3) = NotificationClassifier.classify("微信支付", "您向瑞幸咖啡付款 18.50元")
+        assertEquals(NotificationTag.PAYMENT, tag3)
+        assertEquals("¥18.50", amt3)
     }
 }
