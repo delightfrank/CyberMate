@@ -36,8 +36,8 @@ android {
         applicationId = "com.cybermate.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.14.0"
+        versionCode = 26
+        versionName = "0.14.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
