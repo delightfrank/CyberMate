@@ -43,21 +43,53 @@ class AutomationWorker(
         val rule = app.automationRepository.getRule(ruleId) ?: return Result.success()
         if (!rule.enabled) return Result.success()
 
+        val cfg = app.settingsRepository.getConfig()
+        val preflight = com.cybermate.app.data.AutomationDiagnostics.runPreflight(applicationContext, cfg)
+        val notifOk = preflight.items.firstOrNull { it.name == "通知推送通道" }?.passed ?: true
+        if (cfg.apiKey.isBlank()) {
+            val outcome = app.automationRepository.recordFailureWithRetryPolicy(
+                rule.id,
+                rule.name,
+                "已到点触发，但未配置大模型 API Key"
+            )
+            if (outcome.autoDisabled) {
+                app.scheduler.cancelRule(rule.id)
+                app.deviceHelper.sendNotification(
+                    title = "⚠️ 规则已自动停用：${rule.name}",
+                    body = "已到点触发但未配置 API Key，连续失败后已停用。",
+                    quietEnabled = cfg.quietHoursEnabled,
+                    quietStart = cfg.quietStartHour,
+                    quietEnd = cfg.quietEndHour,
+                    bypassQuietHours = true
+                )
+            }
+            return Result.success()
+        }
+
         val result = app.agentEngine.runAutonomousTask(rule.actionPrompt)
         return if (result.isSuccess) {
-            val summary = result.getOrNull().orEmpty().ifBlank { "执行完成" }
-            val autoDisabled = app.automationRepository.recordExecution(rule.id, rule.name, true, summary)
+            val rawSummary = result.getOrNull().orEmpty().ifBlank { "执行完成" }
+            val receipt = if (!notifOk) "$rawSummary（⚠️ 注意：系统通知权限被回收，未弹出提醒）" else rawSummary
+            val autoDisabled = app.automationRepository.recordExecution(rule.id, rule.name, true, receipt)
             if (autoDisabled) app.scheduler.cancelRule(rule.id)
             Result.success()
         } else {
             val err = result.exceptionOrNull()?.message ?: "执行失败"
-            val autoDisabled = app.automationRepository.recordExecution(rule.id, rule.name, false, err)
-            if (autoDisabled) {
+            val outcome = app.automationRepository.recordFailureWithRetryPolicy(rule.id, rule.name, err)
+            if (outcome.shouldRetry) {
+                app.scheduler.scheduleDelayedRetryAlarm(rule.id, outcome.retryDelayMinutes)
+            } else if (outcome.autoDisabled) {
                 app.scheduler.cancelRule(rule.id)
-                Result.success()
-            } else {
-                Result.retry()
+                app.deviceHelper.sendNotification(
+                    title = "⚠️ 定时规则多次失败已停用：${rule.name}",
+                    body = "失败原因：$err（已自动重试 ${outcome.maxRetries} 次均失败）",
+                    quietEnabled = cfg.quietHoursEnabled,
+                    quietStart = cfg.quietStartHour,
+                    quietEnd = cfg.quietEndHour,
+                    bypassQuietHours = true
+                )
             }
+            Result.success()
         }
     }
 

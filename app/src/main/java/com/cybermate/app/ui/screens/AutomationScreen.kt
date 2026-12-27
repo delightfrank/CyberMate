@@ -28,8 +28,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cybermate.app.automation.AutomationScheduler
+import com.cybermate.app.data.PreflightReport
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.CapturedNotification
 import com.cybermate.app.model.ExecutionLog
@@ -59,13 +62,18 @@ fun AutomationScreen(
     logs: List<ExecutionLog>,
     notifications: List<CapturedNotification>,
     onToggle: (String, Boolean) -> Unit,
-    onRunNow: (String) -> Unit,
+    onRunNow: (String) -> String,
     onDelete: (String) -> Unit,
-    onCreateRule: (String, TriggerType, String, String, Int, Boolean) -> Unit,
+    onCreateRule: (String, TriggerType, String, String, Int, Boolean, Int) -> Unit,
+    onRunPreflight: () -> PreflightReport,
+    detectConflicts: (AutomationRule) -> List<AutomationRule> = { emptyList() },
     onClearNotifications: () -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    var latestReport by remember { mutableStateOf<PreflightReport?>(null) }
+    var actionFeedback by remember { mutableStateOf<String?>(null) }
     val colors = AppTheme.colors
+    val timeSdf = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
     Scaffold(
         containerColor = colors.bg,
@@ -89,17 +97,53 @@ fun AutomationScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    "支持在对话中用自然语言直接创建规则，或点击右下角手动添加",
-                    fontSize = 13.sp,
-                    color = colors.textSecondary
-                )
-            }
-
-            items(rules, key = { it.id }) { rule ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = colors.surface),
                     border = BorderStroke(1.dp, colors.border),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("执行通道自检与即时试跑", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                Text("提前排查通知、闹钟、联网与 API 权限，告别盲等", fontSize = 11.sp, color = colors.textSecondary)
+                            }
+                            OutlinedButton(
+                                border = BorderStroke(1.dp, colors.cyan),
+                                shape = RoundedCornerShape(10.dp),
+                                onClick = { latestReport = onRunPreflight() }
+                            ) {
+                                Text("通道自检", fontSize = 12.sp, color = colors.cyan)
+                            }
+                        }
+                        latestReport?.let { report ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                report.items.forEach { item ->
+                                    Text(
+                                        text = "${if (item.passed) "✅" else "❌"} ${item.name}：${item.detail}",
+                                        fontSize = 11.sp,
+                                        color = if (item.passed) colors.green else colors.red
+                                    )
+                                }
+                            }
+                        }
+                        actionFeedback?.let { fb ->
+                            Text(fb, fontSize = 12.sp, color = colors.cyan)
+                        }
+                    }
+                }
+            }
+
+            items(rules, key = { it.id }) { rule ->
+                val conflicts = detectConflicts(rule)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, if (conflicts.isNotEmpty()) colors.amber else colors.border),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -113,19 +157,39 @@ fun AutomationScreen(
                                     fontSize = 12.sp,
                                     color = colors.cyan
                                 )
-                                if (rule.enabled) {
-                                    val nextHint = AutomationScheduler.formatNextTriggerLabel(rule.triggerType, rule.triggerValue)
-                                    if (nextHint.isNotBlank()) {
-                                        Text(nextHint, fontSize = 11.sp, color = colors.green)
-                                    }
+                                val nextHint = if (rule.enabled) {
+                                    AutomationScheduler.formatNextTriggerLabel(rule.triggerType, rule.triggerValue)
+                                } else {
+                                    "当前已停用"
                                 }
-                                val metaParts = buildList {
-                                    add("已运行 ${rule.runCount} 次")
-                                    if (rule.maxRuns > 0) add("上限 ${rule.maxRuns} 次")
-                                    if (rule.stopOnSuccess) add("成功即停")
-                                    if (rule.triggerType == TriggerType.ONE_SHOT_TIME) add("执行一次自动关")
-                                }.joinToString(" · ")
-                                Text(metaParts, fontSize = 11.sp, color = colors.textSecondary)
+                                if (nextHint.isNotBlank()) {
+                                    Text(
+                                        text = "⏰ $nextHint",
+                                        fontSize = 11.sp,
+                                        color = if (rule.enabled) colors.green else colors.textSecondary
+                                    )
+                                }
+                                val remainText = if (rule.maxRuns > 0) {
+                                    "剩余 ${(rule.maxRuns - rule.runCount).coerceAtLeast(0)}/${rule.maxRuns} 次"
+                                } else if (rule.triggerType == TriggerType.ONE_SHOT_TIME) {
+                                    if (rule.enabled) "剩余 1 次" else "已执行完毕"
+                                } else {
+                                    "已运行 ${rule.runCount} 次 (不限)"
+                                }
+                                val retryText = if (rule.maxRetries > 0) " · 失败重试 ${rule.maxRetries} 次" else ""
+                                val stopTag = if (rule.stopOnSuccess) " · 成功即停" else ""
+                                Text(remainText + retryText + stopTag, fontSize = 11.sp, color = colors.textSecondary)
+
+                                val lastTimeText = rule.lastRunAt?.let { timeSdf.format(Date(it)) } ?: "尚未运行"
+                                val lastOutcome = rule.lastResult?.take(48) ?: "暂无回执"
+                                Text("回执 [$lastTimeText]：$lastOutcome", fontSize = 11.sp, color = colors.textSecondary)
+                                if (conflicts.isNotEmpty()) {
+                                    Text(
+                                        text = "⚠️ 与「${conflicts.joinToString("、") { it.name }}」触发重叠，请确认是否合并",
+                                        fontSize = 11.sp,
+                                        color = colors.amber
+                                    )
+                                }
                             }
                             Switch(
                                 checked = rule.enabled,
@@ -136,10 +200,16 @@ fun AutomationScreen(
                         Text(rule.actionPrompt, fontSize = 13.sp, color = colors.textSecondary, maxLines = 2, lineHeight = 18.sp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { onRunNow(rule.id) }) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "立即试跑", tint = colors.green)
+                            TextButton(onClick = {
+                                latestReport = onRunPreflight()
+                                val msg = onRunNow(rule.id)
+                                actionFeedback = msg
+                            }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = colors.green)
+                                Text("立即试跑一次", fontSize = 12.sp, color = colors.green)
                             }
                             IconButton(onClick = { onDelete(rule.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除", tint = colors.textSecondary)
@@ -267,7 +337,21 @@ fun AutomationScreen(
         var prompt by remember { mutableStateOf("") }
         var selectedType by remember { mutableStateOf(TriggerType.DAILY_TIME) }
         var maxRunsInput by remember { mutableStateOf("0") }
+        var maxRetriesInput by remember { mutableStateOf("2") }
         var stopOnSuccess by remember { mutableStateOf(false) }
+
+        val candidateRule = AutomationRule(
+            id = "preview",
+            name = name.trim(),
+            triggerType = selectedType,
+            triggerValue = triggerValue.trim(),
+            actionPrompt = prompt.trim()
+        )
+        val previewConflicts = if (name.isNotBlank() || triggerValue.isNotBlank()) {
+            detectConflicts(candidateRule)
+        } else {
+            emptyList()
+        }
 
         AlertDialog(
             containerColor = colors.surface,
@@ -332,6 +416,12 @@ fun AutomationScreen(
                         label = { Text("执行指令 (Prompt)") },
                         minLines = 2
                     )
+                    OutlinedTextField(
+                        value = maxRetriesInput,
+                        onValueChange = { maxRetriesInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("失败后延迟重试次数（默认 2 次，失败后停用并通知）") },
+                        singleLine = true
+                    )
                     if (selectedType != TriggerType.ONE_SHOT_TIME) {
                         OutlinedTextField(
                             value = maxRunsInput,
@@ -348,6 +438,13 @@ fun AutomationScreen(
                             Switch(checked = stopOnSuccess, onCheckedChange = { stopOnSuccess = it })
                         }
                     }
+                    if (previewConflicts.isNotEmpty()) {
+                        Text(
+                            text = "⚠️ 检测到与「${previewConflicts.joinToString("、") { it.name }}」触发时刻或名称重叠，确认要同时保留吗？",
+                            fontSize = 11.sp,
+                            color = colors.amber
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -356,7 +453,8 @@ fun AutomationScreen(
                     onClick = {
                         if (name.isNotBlank() && prompt.isNotBlank()) {
                             val maxRuns = if (selectedType == TriggerType.ONE_SHOT_TIME) 1 else (maxRunsInput.toIntOrNull() ?: 0)
-                            onCreateRule(name.trim(), selectedType, triggerValue.trim(), prompt.trim(), maxRuns, stopOnSuccess)
+                            val maxRetries = (maxRetriesInput.toIntOrNull() ?: 2).coerceIn(0, 5)
+                            onCreateRule(name.trim(), selectedType, triggerValue.trim(), prompt.trim(), maxRuns, stopOnSuccess, maxRetries)
                             showDialog = false
                         }
                     }

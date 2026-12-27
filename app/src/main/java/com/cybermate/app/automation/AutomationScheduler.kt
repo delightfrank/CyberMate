@@ -84,6 +84,11 @@ class AutomationScheduler(private val context: Context) {
         cancelDailyAlarm(ruleId)
     }
 
+    fun scheduleDelayedRetryAlarm(ruleId: String, delayMinutes: Int) {
+        val triggerAt = System.currentTimeMillis() + delayMinutes.coerceIn(1, 60) * 60_000L
+        scheduleExactOrIdleAlarm(ruleId, triggerAt)
+    }
+
     private fun scheduleDailyAlarm(ruleId: String, hhmm: String) {
         val triggerAt = computeNextDailyTriggerMillis(hhmm)
         scheduleExactOrIdleAlarm(ruleId, triggerAt)
@@ -192,6 +197,39 @@ class AutomationScheduler(private val context: Context) {
             return computeNextDailyTriggerMillis(value, nowMillis)
         }
 
+        fun containsAmbiguousDateText(raw: String): Boolean {
+            val clean = raw.trim()
+            if (clean.isEmpty()) return false
+            if (Regex("^\\d{4}-\\d{1,2}-\\d{1,2}\\s+\\d{1,2}:\\d{2}$").matches(clean)) return false
+            if (Regex("^\\+?\\d+\\s*[mh](?:in|our)?$", RegexOption.IGNORE_CASE).matches(clean)) return false
+            return listOf("明天", "后天", "大后天", "下周", "号").any { clean.contains(it) }
+        }
+
+        fun formatExactResolvedDateTime(
+            triggerType: TriggerType,
+            triggerValue: String,
+            nowMillis: Long = System.currentTimeMillis()
+        ): String {
+            val ts = when (triggerType) {
+                TriggerType.ONE_SHOT_TIME -> computeOneShotTriggerMillis(triggerValue, nowMillis)
+                TriggerType.DAILY_TIME -> computeNextDailyTriggerMillis(triggerValue, nowMillis)
+                else -> return ""
+            }
+            val cal = Calendar.getInstance().apply { timeInMillis = ts }
+            val weekday = when (cal.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.SUNDAY -> "周日"
+                Calendar.MONDAY -> "周一"
+                Calendar.TUESDAY -> "周二"
+                Calendar.WEDNESDAY -> "周三"
+                Calendar.THURSDAY -> "周四"
+                Calendar.FRIDAY -> "周五"
+                else -> "周六"
+            }
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+            val hm = SimpleDateFormat("HH:mm", Locale.CHINA)
+            return "${sdf.format(Date(ts))} ($weekday) ${hm.format(Date(ts))}"
+        }
+
         fun formatNextTriggerLabel(
             triggerType: TriggerType,
             triggerValue: String,
@@ -199,14 +237,10 @@ class AutomationScheduler(private val context: Context) {
         ): String {
             return when (triggerType) {
                 TriggerType.ONE_SHOT_TIME -> {
-                    val next = computeOneShotTriggerMillis(triggerValue, nowMillis)
-                    val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
-                    "一次性定时：${sdf.format(Date(next))}"
+                    "一次性：" + formatExactResolvedDateTime(triggerType, triggerValue, nowMillis)
                 }
                 TriggerType.DAILY_TIME -> {
-                    val next = computeNextDailyTriggerMillis(triggerValue, nowMillis)
-                    val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
-                    "下次预计触发：${sdf.format(Date(next))}"
+                    "下次：" + formatExactResolvedDateTime(triggerType, triggerValue, nowMillis)
                 }
                 TriggerType.INTERVAL_HOURS -> {
                     val hours = triggerValue.toLongOrNull()?.coerceAtLeast(1L) ?: 4L

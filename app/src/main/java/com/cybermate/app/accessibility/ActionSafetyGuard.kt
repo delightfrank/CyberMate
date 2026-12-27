@@ -28,6 +28,14 @@ object ActionSafetyGuard {
         "确认删除", "彻底删除", "卸载", "清除全部", "注销账号", "删除账号"
     )
 
+    fun buildActionTrustKey(targetText: String, screenPackage: String = ""): String {
+        val combined = "$targetText $screenPackage".trim()
+        val matched = highRiskKeywords.firstOrNull { combined.contains(it, ignoreCase = true) }
+            ?: targetText.take(24)
+        val pkg = screenPackage.ifBlank { "unknown" }
+        return "$pkg|$matched"
+    }
+
     fun classifyActionRisk(targetText: String, screenPackage: String = ""): Pair<RiskLevel, String?> {
         if (screenPackage.isNotBlank() && PrivacyGuard.isSensitivePackage(screenPackage)) {
             return RiskLevel.HARD_BLOCK to "安全护栏拦截（隐私硬拦截）：当前属于敏感金融/密码应用 ($screenPackage)，严禁自动操作。"
@@ -94,7 +102,16 @@ object ActionSafetyGuard {
         maxItems: Int = 80
     ): String {
         if (nodes.isEmpty()) {
-            return "当前界面 ($packageName) 未检测到可读控件，可能处于系统受保护页面或加载中。"
+            val midX = screenWidth / 2
+            val midY = screenHeight / 2
+            val topY = (screenHeight * 0.10f).toInt()
+            val botY = (screenHeight * 0.90f).toInt()
+            return "当前界面 ($packageName) 控件树为空（可能是 WebView/游戏/动态渲染页）。\n" +
+                "【坐标与截图回退指引】屏幕分辨率 ${screenWidth}x${screenHeight}：\n" +
+                "- 顶部搜索/标题栏参考：($midX, $topY)\n" +
+                "- 中部主内容区参考：($midX, $midY)\n" +
+                "- 底部导航/操作栏参考：($midX, $botY)\n" +
+                "如无法识别控件树，可改用 tap_screen(x, y)、swipe_screen 或 global_action(\"back\") 尝试交互；若需精准识图，也可请用户截图拍照发给你分析后再按坐标点击。"
         }
         val appTitle = if (appLabel.isNotBlank() && appLabel != packageName) "$appLabel ($packageName)" else packageName
         val sb = StringBuilder()

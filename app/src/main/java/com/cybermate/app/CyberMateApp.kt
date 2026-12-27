@@ -55,6 +55,7 @@ class CyberMateApp : Application() {
         scheduler = AutomationScheduler(this)
         floatingStopOverlay = FloatingStopOverlay(this)
         toolRegistry = ToolRegistry(
+            context = this,
             deviceHelper = deviceHelper,
             settingsRepository = settingsRepository,
             memoryRepository = memoryRepository,

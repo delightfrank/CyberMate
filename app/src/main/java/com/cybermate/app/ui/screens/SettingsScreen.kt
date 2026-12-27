@@ -58,6 +58,7 @@ import com.cybermate.app.model.PersonaPreset
 import com.cybermate.app.model.ThemeMode
 import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.UpdateSource
+import com.cybermate.app.security.QuietHoursGuard
 import com.cybermate.app.ui.theme.AppTheme
 import com.cybermate.app.ui.theme.resolvePalette
 import java.io.File
@@ -424,6 +425,14 @@ fun SettingsScreen(
                     onCheckedChange = {
                         ttsAutoSpeak = it
                         onSaveConfig(currentEditedConfig().copy(ttsAutoSpeak = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "夜间免打扰 (${QuietHoursGuard.formatQuietRange(config.quietStartHour, config.quietEndHour)})",
+                    subtitle = "免打扰时段内抑制常规主动通知，详细时段可在「权限中心 -> 隐私分项授权」调整",
+                    checked = config.quietHoursEnabled,
+                    onCheckedChange = {
+                        onSaveConfig(currentEditedConfig().copy(quietHoursEnabled = it))
                     }
                 )
                 OutlinedButton(

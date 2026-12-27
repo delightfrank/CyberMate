@@ -25,6 +25,9 @@ data class AutomationRule(
     val maxRuns: Int = 0, // 0 = 不限制次数
     val stopOnSuccess: Boolean = false,
     val runCount: Int = 0,
+    val maxRetries: Int = 2,
+    val retryDelayMinutes: Int = 5,
+    val consecutiveFailures: Int = 0,
     val lastRunAt: Long? = null,
     val lastResult: String? = null
 )
