@@ -119,6 +119,9 @@ fun MainScreen(app: CyberMateApp) {
     val memories by app.memoryRepository.memories.collectAsState()
     val skills by app.skillRepository.skills.collectAsState()
     val lessons by app.evolutionRepository.lessons.collectAsState()
+    val plans by app.planRepository.plans.collectAsState()
+    val usageStats by app.usageRepository.stats.collectAsState()
+    val pendingConfirmation by app.agentEngine.pendingConfirmation.collectAsState()
     val liveProgress by app.agentEngine.liveProgress.collectAsState()
     val streamingText by app.agentEngine.streamingText.collectAsState()
     val streamingReasoning by app.agentEngine.streamingReasoning.collectAsState()
@@ -524,14 +527,16 @@ fun MainScreen(app: CyberMateApp) {
                             app.scheduler.cancelRule(id)
                             app.automationRepository.deleteRule(id)
                         },
-                        onCreateRule = { name, type, value, prompt ->
+                        onCreateRule = { name, type, value, prompt, maxRuns, stopOnSuccess ->
                             val rule = AutomationRule(
                                 id = UUID.randomUUID().toString(),
                                 name = name,
                                 triggerType = type,
                                 triggerValue = value,
                                 actionPrompt = prompt,
-                                enabled = true
+                                enabled = true,
+                                maxRuns = maxRuns,
+                                stopOnSuccess = stopOnSuccess
                             )
                             app.automationRepository.addRule(rule)
                             app.scheduler.scheduleRule(rule)
@@ -541,6 +546,7 @@ fun MainScreen(app: CyberMateApp) {
                     2 -> SkillsScreen(
                         skills = skills,
                         lessons = lessons,
+                        plans = plans,
                         onCreateSkill = { name, desc, type, schema, content ->
                             app.skillRepository.createOrUpdateSkill(name, desc, type, schema, content)
                         },
@@ -549,7 +555,8 @@ fun MainScreen(app: CyberMateApp) {
                         onAddLesson = { cat, content ->
                             app.evolutionRepository.addLesson(cat, content, source = "user_feedback")
                         },
-                        onDeleteLesson = { id -> app.evolutionRepository.deleteLesson(id) }
+                        onDeleteLesson = { id -> app.evolutionRepository.deleteLesson(id) },
+                        onDeletePlan = { id -> app.planRepository.deletePlan(id) }
                     )
                     3 -> ProfileScreen(
                         profile = profile,
@@ -567,6 +574,7 @@ fun MainScreen(app: CyberMateApp) {
                     4 -> PermissionsScreen()
                     else -> SettingsScreen(
                         config = config,
+                        usageStats = usageStats,
                         testStatus = testStatus,
                         updateStatus = updateStatus,
                         onThemeChange = { mode, skin ->
@@ -594,6 +602,9 @@ fun MainScreen(app: CyberMateApp) {
                         },
                         onPickAvatarUri = { uri ->
                             app.petRepository.setCustomAvatarUri(uri)
+                        },
+                        onResetUsage = {
+                            app.usageRepository.reset()
                         },
                         onClearAllData = {
                             app.clearAllLocalData()
@@ -682,6 +693,26 @@ fun MainScreen(app: CyberMateApp) {
                     enabled = downloadProgress == null,
                     onClick = { availableRelease = null }
                 ) { Text("稍后再说", color = colors.textSecondary) }
+            }
+        )
+    }
+
+    pendingConfirmation?.let { confirm ->
+        AlertDialog(
+            containerColor = colors.surface,
+            onDismissRequest = { app.agentEngine.resolveConfirmation(false) },
+            title = { Text("⚠️ ${confirm.actionTitle}", color = colors.amber, fontSize = 16.sp) },
+            text = { Text(confirm.detail, color = colors.textPrimary, fontSize = 13.sp, lineHeight = 19.sp) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.amber, contentColor = colors.onAccent),
+                    onClick = { app.agentEngine.resolveConfirmation(true) }
+                ) { Text("允许本次执行") }
+            },
+            dismissButton = {
+                TextButton(onClick = { app.agentEngine.resolveConfirmation(false) }) {
+                    Text("拒绝操作", color = colors.red)
+                }
             }
         )
     }

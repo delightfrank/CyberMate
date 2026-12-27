@@ -50,6 +50,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cybermate.app.BuildConfig
+import com.cybermate.app.data.UsageRepository
+import com.cybermate.app.data.UsageStats
 import com.cybermate.app.model.API_PRESET_TEMPLATES
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.PersonaPreset
@@ -64,12 +66,14 @@ import java.io.FileOutputStream
 @Composable
 fun SettingsScreen(
     config: ApiConfig,
+    usageStats: UsageStats = UsageStats(),
     testStatus: String?,
     updateStatus: String?,
     onThemeChange: (ThemeMode, ThemeSkin) -> Unit,
     onSaveConfig: (ApiConfig) -> Unit,
     onTestConnection: (ApiConfig) -> Unit,
     onPickAvatarUri: (String?) -> Unit,
+    onResetUsage: () -> Unit = {},
     onClearAllData: () -> Unit = {},
     onCheckUpdate: (UpdateSource, String) -> Unit
 ) {
@@ -430,6 +434,58 @@ fun SettingsScreen(
                 ) {
                     Text("一键清空本地隐私数据", color = colors.red, fontSize = 13.sp)
                 }
+            }
+        }
+
+        Text("API 用量与估算成本", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val todayCost = UsageRepository.estimateCostCny(
+                    config.modelName,
+                    usageStats.todayPromptTokens,
+                    usageStats.todayCompletionTokens
+                )
+                val totalCost = UsageRepository.estimateCostCny(
+                    config.modelName,
+                    usageStats.totalPromptTokens,
+                    usageStats.totalCompletionTokens
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "模型：${config.modelName}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary
+                    )
+                    TextButton(onClick = onResetUsage) {
+                        Text("清零统计", fontSize = 12.sp, color = colors.cyan)
+                    }
+                }
+                Text(
+                    text = "今日调用 ${usageStats.todayRequests} 次 · Token ${usageStats.todayTotalTokens}（输入 ${usageStats.todayPromptTokens} / 输出 ${usageStats.todayCompletionTokens}）· 约 ¥${UsageRepository.formatCny(todayCost)}",
+                    fontSize = 12.sp,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "累计调用 ${usageStats.totalRequests} 次 · Token ${usageStats.totalTokens} · 约 ¥${UsageRepository.formatCny(totalCost)}",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = "说明：费用按主流公开单价粗估，实际账单以模型服务商控制台为准。",
+                    fontSize = 11.sp,
+                    color = colors.textSecondary
+                )
             }
         }
 

@@ -2,6 +2,7 @@ package com.cybermate.app.agent
 
 import com.cybermate.app.accessibility.ActionSafetyGuard
 import com.cybermate.app.accessibility.CyberMateAccessibilityService
+import com.cybermate.app.accessibility.RiskLevel
 import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.DeviceStatusHelper
@@ -9,13 +10,16 @@ import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
+import com.cybermate.app.data.UsageRepository
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.OpenAiFunctionDefDto
 import com.cybermate.app.model.OpenAiToolDefDto
+import com.cybermate.app.model.PlanStepStatus
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.TriggerType
 import com.cybermate.app.security.PrivacyGuard
@@ -23,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -35,6 +40,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -47,6 +55,8 @@ class ToolRegistry(
     private val notificationRepository: NotificationRepository,
     private val skillRepository: SkillRepository,
     private val evolutionRepository: EvolutionRepository,
+    private val planRepository: PlanRepository,
+    private val usageRepository: UsageRepository,
     private val scheduler: AutomationScheduler
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -84,24 +94,51 @@ class ToolRegistry(
         ),
         toolDef(
             name = "save_memory",
-            description = "将用户的重要事实、偏好、待办或事件写入长期记忆，以便未来跨对话记住。",
+            description = "将用户的重要事实、偏好、待办或事件写入长期记忆，并可附带写入依据以便审计。",
             properties = buildJsonObject {
                 putJsonObject("content") { put("type", "string"); put("description", "要记住的具体内容") }
                 putJsonObject("category") { put("type", "string"); put("description", "FACT, PREFERENCE, EVENT, NOTE 之一") }
+                putJsonObject("reason") { put("type", "string"); put("description", "可选：何时或因何记住该信息") }
             },
             required = listOf("content")
         ),
         toolDef(
             name = "update_user_profile",
-            description = "更新动态用户画像字段（当从对话中发现用户的作息、兴趣、偏好、常驻地点、近期关注变化时调用）。",
+            description = "更新动态用户画像字段并记录变更审计日志。",
             properties = buildJsonObject {
                 putJsonObject("field") {
                     put("type", "string")
                     put("description", "nickname, sleepHabit, interests, preferences, frequentPlaces, communicationStyle, recentFocus 之一")
                 }
                 putJsonObject("value") { put("type", "string"); put("description", "更新后的内容") }
+                putJsonObject("reason") { put("type", "string"); put("description", "可选：此次画像修改依据") }
             },
             required = listOf("field", "value")
+        ),
+        toolDef(
+            name = "list_memories_and_profile",
+            description = "查看当前完整的用户画像清单、画像变更审计日志与全部长期记忆条目（含 ID、时间与依据）。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "delete_memory",
+            description = "按 ID 或关键词删除长期记忆（当用户要求忘掉或删除某条记忆时调用）。",
+            properties = buildJsonObject {
+                putJsonObject("id_or_keyword") { put("type", "string"); put("description", "要删除的记忆 id 或关键词") }
+            },
+            required = listOf("id_or_keyword")
+        ),
+        toolDef(
+            name = "clear_profile_field",
+            description = "将指定的用户画像字段重置为初始默认状态并写入审计日志。",
+            properties = buildJsonObject {
+                putJsonObject("field") {
+                    put("type", "string")
+                    put("description", "nickname, sleepHabit, interests, preferences, frequentPlaces, communicationStyle, recentFocus 之一")
+                }
+                putJsonObject("reason") { put("type", "string"); put("description", "清除原因，默认用户要求清除") }
+            },
+            required = listOf("field")
         ),
         toolDef(
             name = "open_app",
@@ -130,28 +167,76 @@ class ToolRegistry(
         ),
         toolDef(
             name = "create_automation_rule",
-            description = "根据用户需求创建一条手机本地自动化规则并立即启用调度。",
+            description = "创建自动化规则并立即启用调度。支持一次性定时(ONE_SHOT_TIME)及最大执行次数/成功后自动停用等终止条件。",
             properties = buildJsonObject {
                 putJsonObject("name") { put("type", "string"); put("description", "规则名称") }
                 putJsonObject("trigger_type") {
                     put("type", "string")
-                    put("description", "DAILY_TIME(每日定时), INTERVAL_HOURS(每隔N小时), BATTERY_LOW(低电量), CHARGING_CONNECTED(插电充电), NOTIFICATION_RECEIVED(收到指定通知), MANUAL(手动)")
+                    put("description", "ONE_SHOT_TIME(一次性定时), DAILY_TIME(每日定时), INTERVAL_HOURS(每隔N小时), BATTERY_LOW(低电量), CHARGING_CONNECTED(插电充电), NOTIFICATION_RECEIVED(收到指定通知), MANUAL(手动)")
                 }
                 putJsonObject("trigger_value") {
                     put("type", "string")
-                    put("description", "DAILY_TIME填HH:mm如08:30；INTERVAL_HOURS填小时数如4；NOTIFICATION_RECEIVED填通知关键词如取件码/快递/消费；其他可空")
+                    put("description", "ONE_SHOT_TIME填+30m/+2h/2026-12-27 08:30/08:30；DAILY_TIME填HH:mm；INTERVAL_HOURS填小时数；NOTIFICATION_RECEIVED填关键词")
                 }
                 putJsonObject("action_prompt") {
                     put("type", "string")
                     put("description", "触发时让 Agent 自动执行的指令")
+                }
+                putJsonObject("max_runs") {
+                    put("type", "integer")
+                    put("description", "可选：执行多少次后自动停用，0表示不限（ONE_SHOT_TIME 默认执行1次即自动停用）")
+                }
+                putJsonObject("stop_on_success") {
+                    put("type", "boolean")
+                    put("description", "可选：是否在成功执行一次后自动停用，默认 false")
                 }
             },
             required = listOf("name", "trigger_type", "action_prompt")
         ),
         toolDef(
             name = "list_automation_rules",
-            description = "查看当前已创建的所有自动化规则及其开关状态。",
+            description = "查看当前所有自动化规则的 id、开关、触发设置、已执行次数与终止条件。",
             properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "update_automation_rule",
+            description = "修改已有自动化规则的开关状态、触发类型/时间、指令、次数上限或成功即止条件，并同步刷新调度。",
+            properties = buildJsonObject {
+                putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "规则 ID 或名称") }
+                putJsonObject("enabled") { put("type", "boolean"); put("description", "可选：true 启用 / false 停用") }
+                putJsonObject("trigger_type") { put("type", "string"); put("description", "可选：新触发类型") }
+                putJsonObject("trigger_value") { put("type", "string"); put("description", "可选：新触发值") }
+                putJsonObject("action_prompt") { put("type", "string"); put("description", "可选：新执行指令") }
+                putJsonObject("max_runs") { put("type", "integer"); put("description", "可选：新最大执行次数") }
+                putJsonObject("stop_on_success") { put("type", "boolean"); put("description", "可选：是否成功一次即停") }
+            },
+            required = listOf("rule_id_or_name")
+        ),
+        toolDef(
+            name = "delete_automation_rule",
+            description = "按名称或 ID 删除自动化规则，并立即取消对应的系统闹钟与后台调度。",
+            properties = buildJsonObject {
+                putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "规则 ID 或名称") }
+            },
+            required = listOf("rule_id_or_name")
+        ),
+        toolDef(
+            name = "get_automation_logs",
+            description = "查询定时或后台自动化规则的真实执行历史与回执记录。",
+            properties = buildJsonObject {
+                putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "可选：按规则名或 ID 过滤") }
+                putJsonObject("limit") { put("type", "integer"); put("description", "返回条数，默认 15") }
+            }
+        ),
+        toolDef(
+            name = "schedule_delayed_retry",
+            description = "当任务需要“稍后再试一次”或延后执行时，创建一个 N 分钟后触发的一次性延迟重试任务。",
+            properties = buildJsonObject {
+                putJsonObject("task_name") { put("type", "string"); put("description", "任务名称") }
+                putJsonObject("delay_minutes") { put("type", "integer"); put("description", "延迟分钟数（1~1440）") }
+                putJsonObject("action_prompt") { put("type", "string"); put("description", "到期后执行的完整指令") }
+            },
+            required = listOf("task_name", "delay_minutes", "action_prompt")
         ),
         toolDef(
             name = "read_screen",
@@ -298,10 +383,44 @@ class ToolRegistry(
                 putJsonObject("content") { put("type", "string"); put("description", "精炼可执行的经验条目") }
             },
             required = listOf("category", "content")
+        ),
+        toolDef(
+            name = "create_plan",
+            description = "【持久化任务计划】为多步骤复杂目标建立可追踪、支持断点续做的步骤清单。",
+            properties = buildJsonObject {
+                putJsonObject("goal") { put("type", "string"); put("description", "总体目标描述") }
+                putJsonObject("steps") { put("type", "string"); put("description", "步骤列表（可用换行分隔或 JSON 数组字符串）") }
+            },
+            required = listOf("goal", "steps")
+        ),
+        toolDef(
+            name = "update_plan_step",
+            description = "更新持久化任务计划中某一步的状态（PENDING/IN_PROGRESS/DONE/FAILED/SKIPPED）并写入客观证据回执。",
+            properties = buildJsonObject {
+                putJsonObject("plan_id") { put("type", "string"); put("description", "可选：计划 id，默认更新当前 ACTIVE 计划") }
+                putJsonObject("step_index") { put("type", "integer"); put("description", "从 1 开始的步骤序号") }
+                putJsonObject("status") { put("type", "string"); put("description", "PENDING, IN_PROGRESS, DONE, FAILED, SKIPPED 之一") }
+                putJsonObject("evidence") { put("type", "string"); put("description", "该步骤完成的客观证据或回执摘要") }
+            },
+            required = listOf("step_index", "status")
+        ),
+        toolDef(
+            name = "list_plans",
+            description = "查看当前已持久化的多步任务计划及其进度与客观回执。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "get_usage_stats",
+            description = "查看本地记录的今日与累计 API Token 用量、请求次数及估算人民币成本。",
+            properties = buildJsonObject {}
         )
     )
 
-    suspend fun execute(name: String, argumentsJson: String): String {
+    suspend fun execute(
+        name: String,
+        argumentsJson: String,
+        confirmHighRisk: (suspend (String, String) -> Boolean)? = null
+    ): String {
         val args = runCatching {
             json.decodeFromString<JsonObject>(argumentsJson.ifBlank { "{}" })
         }.getOrDefault(buildJsonObject {})
@@ -312,7 +431,9 @@ class ToolRegistry(
                 val pet = petRepository.petState.value
                 "电量: ${snap.batteryPct}% (${if (snap.isCharging) "充电中" else "未充电"}), " +
                     "Wi-Fi: ${if (snap.isWifiConnected) "已连接" else "未连接"}, " +
-                    "媒体音量: ${snap.mediaVolumePct}%, 时间: ${snap.currentTimeText}, " +
+                    "媒体音量: ${snap.mediaVolumePct}%, 响铃: ${snap.ringerModeLabel}, " +
+                    "勿扰模式: ${snap.dndModeLabel}, 屏幕亮度: ${snap.screenBrightnessPct}%, " +
+                    "系统下一闹钟: ${snap.nextAlarmLabel}, 时间: ${snap.currentTimeText}, " +
                     "搭子状态: Lv.${pet.level} ${pet.mood.label}"
             }
             "fetch_webpage" -> fetchWebpage(args.str("url"))
@@ -321,29 +442,39 @@ class ToolRegistry(
                 val content = args.str("content")
                 val cat = runCatching { MemoryCategory.valueOf(args.str("category", "FACT").uppercase()) }
                     .getOrDefault(MemoryCategory.FACT)
+                val reason = args.str("reason")
                 if (content.isBlank()) "记忆内容不能为空" else {
-                    memoryRepository.addMemory(content, cat)
-                    "已写入长期记忆：[${cat.label}] $content"
+                    val saved = memoryRepository.addMemory(content, cat, reason)
+                    "已写入长期记忆 (id=${saved.id}, [${cat.label}]): $content"
                 }
             }
             "update_user_profile" -> {
                 val field = args.str("field")
                 val value = args.str("value")
-                if (value.isBlank()) "更新值不能为空" else {
-                    memoryRepository.updateProfile { p ->
-                        when (field) {
-                            "nickname" -> p.copy(nickname = value)
-                            "sleepHabit" -> p.copy(sleepHabit = value)
-                            "interests" -> p.copy(interests = value)
-                            "preferences" -> p.copy(preferences = value)
-                            "frequentPlaces" -> p.copy(frequentPlaces = value)
-                            "communicationStyle" -> p.copy(communicationStyle = value)
-                            "recentFocus" -> p.copy(recentFocus = value)
-                            else -> p
-                        }
-                    }
-                    "已更新用户画像字段 [$field] -> $value"
+                val reason = args.str("reason")
+                if (value.isBlank()) {
+                    "更新值不能为空"
+                } else {
+                    memoryRepository.updateProfileField(field, value, reason)
+                    "已更新用户画像字段 [$field] -> $value（已记录审计日志）"
                 }
+            }
+            "list_memories_and_profile" -> memoryRepository.formatAuditSnapshot()
+            "delete_memory" -> {
+                val q = args.str("id_or_keyword")
+                val removed = memoryRepository.deleteMemoryByIdOrKeyword(q)
+                if (removed.isEmpty()) {
+                    "未找到包含「$q」的长期记忆条目。"
+                } else {
+                    "已真正从本地记忆库删除 ${removed.size} 条记忆：\n" +
+                        removed.joinToString("\n") { "- [${it.id}] ${it.content}" }
+                }
+            }
+            "clear_profile_field" -> {
+                val field = args.str("field")
+                val reason = args.str("reason", "用户要求清除")
+                memoryRepository.clearProfileField(field, reason)
+                "已将用户画像字段 [$field] 重置为默认值，并记录审计日志。"
             }
             "open_app" -> deviceHelper.openAppByName(args.str("app_name"))
             "set_media_volume" -> {
@@ -363,23 +494,118 @@ class ToolRegistry(
                 }.getOrDefault(TriggerType.MANUAL)
                 val triggerVal = args.str("trigger_value")
                 val actionPrompt = args.str("action_prompt")
+                val maxRuns = args["max_runs"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val stopOnSuccess = args["stop_on_success"]?.jsonPrimitive?.booleanOrNull ?: false
                 val rule = AutomationRule(
                     id = UUID.randomUUID().toString(),
                     name = ruleName,
-                    description = "由对话自动创建 (${triggerType.label} ${triggerVal})",
+                    description = "由对话创建 (${triggerType.label} $triggerVal)",
                     triggerType = triggerType,
                     triggerValue = triggerVal,
                     actionPrompt = actionPrompt,
-                    enabled = true
+                    enabled = true,
+                    maxRuns = maxRuns,
+                    stopOnSuccess = stopOnSuccess
                 )
                 automationRepository.addRule(rule)
                 scheduler.scheduleRule(rule)
-                "已创建并启用自动化规则「$ruleName」（触发方式: ${triggerType.label} $triggerVal）"
+                val nextHint = AutomationScheduler.formatNextTriggerLabel(triggerType, triggerVal)
+                val condParts = buildList {
+                    if (maxRuns > 0) add("最多执行${maxRuns}次")
+                    if (stopOnSuccess) add("成功一次即停")
+                    if (nextHint.isNotBlank()) add(nextHint)
+                }.joinToString("，")
+                "已创建并启用规则「$ruleName」(id=${rule.id}, ${triggerType.label} $triggerVal${if (condParts.isNotEmpty()) "；$condParts" else ""})"
             }
             "list_automation_rules" -> {
                 val rules = automationRepository.rules.value
-                if (rules.isEmpty()) "当前没有任何自动化规则" else rules.joinToString("\n") {
-                    "- ${it.name} [${if (it.enabled) "启用" else "停用"}] (${it.triggerType.label} ${it.triggerValue})"
+                if (rules.isEmpty()) "当前没有任何自动化规则" else rules.joinToString("\n") { r ->
+                    val lim = if (r.maxRuns > 0) "/上限${r.maxRuns}" else ""
+                    val stopTag = if (r.stopOnSuccess) " | 成功即停" else ""
+                    "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}] (${r.triggerType.label} ${r.triggerValue}, 已运行${r.runCount}次$lim$stopTag)"
+                }
+            }
+            "update_automation_rule" -> {
+                val target = args.str("rule_id_or_name")
+                val existing = automationRepository.findRuleByNameOrId(target)
+                if (existing == null) {
+                    "未找到自动化规则：$target"
+                } else {
+                    val nextEnabled = args["enabled"]?.jsonPrimitive?.booleanOrNull ?: existing.enabled
+                    val nextType = args.str("trigger_type").takeIf { it.isNotBlank() }?.let { raw ->
+                        runCatching { TriggerType.valueOf(raw.uppercase()) }.getOrNull()
+                    } ?: existing.triggerType
+                    val nextVal = args.str("trigger_value").ifBlank { existing.triggerValue }
+                    val nextPrompt = args.str("action_prompt").ifBlank { existing.actionPrompt }
+                    val nextMaxRuns = args["max_runs"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(0)
+                        ?: existing.maxRuns
+                    val nextStopOnSuccess = args["stop_on_success"]?.jsonPrimitive?.booleanOrNull
+                        ?: existing.stopOnSuccess
+                    val updated = automationRepository.updateRule(existing.id) {
+                        it.copy(
+                            enabled = nextEnabled,
+                            triggerType = nextType,
+                            triggerValue = nextVal,
+                            actionPrompt = nextPrompt,
+                            maxRuns = nextMaxRuns,
+                            stopOnSuccess = nextStopOnSuccess
+                        )
+                    }
+                    if (updated != null) {
+                        scheduler.scheduleRule(updated)
+                        "已更新规则「${updated.name}」[${if (updated.enabled) "启用" else "停用"}] (${updated.triggerType.label} ${updated.triggerValue})"
+                    } else {
+                        "更新规则失败"
+                    }
+                }
+            }
+            "delete_automation_rule" -> {
+                val target = args.str("rule_id_or_name")
+                val existing = automationRepository.findRuleByNameOrId(target)
+                if (existing == null) {
+                    "未找到要删除的规则：$target"
+                } else {
+                    scheduler.cancelRule(existing.id)
+                    automationRepository.deleteRule(existing.id)
+                    "已彻底删除规则「${existing.name}」并取消了对应的闹钟/调度。"
+                }
+            }
+            "get_automation_logs" -> {
+                val filter = args.str("rule_id_or_name")
+                val limit = args["limit"]?.jsonPrimitive?.content?.toIntOrNull() ?: 15
+                val logs = automationRepository.queryLogs(filter, limit)
+                if (logs.isEmpty()) {
+                    "暂无自动化规则执行记录。"
+                } else {
+                    val sdf = SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
+                    logs.joinToString("\n") { log ->
+                        val icon = if (log.success) "✅" else "❌"
+                        "- $icon [${sdf.format(Date(log.timestamp))}] ${log.ruleName}: ${log.summary}"
+                    }
+                }
+            }
+            "schedule_delayed_retry" -> {
+                val taskName = args.str("task_name", "延迟重试任务")
+                val delayMin = (args["delay_minutes"]?.jsonPrimitive?.content?.toIntOrNull() ?: 10).coerceIn(1, 1440)
+                val prompt = args.str("action_prompt")
+                if (prompt.isBlank()) {
+                    "延迟任务的 action_prompt 不能为空"
+                } else {
+                    val rule = AutomationRule(
+                        id = UUID.randomUUID().toString(),
+                        name = taskName,
+                        description = "一次性延迟重试 (${delayMin}分钟后)",
+                        triggerType = TriggerType.ONE_SHOT_TIME,
+                        triggerValue = "+${delayMin}m",
+                        actionPrompt = prompt,
+                        enabled = true,
+                        maxRuns = 1,
+                        stopOnSuccess = true
+                    )
+                    automationRepository.addRule(rule)
+                    scheduler.scheduleRule(rule)
+                    val label = AutomationScheduler.formatNextTriggerLabel(TriggerType.ONE_SHOT_TIME, rule.triggerValue)
+                    "已排入一次性延迟重试队列「$taskName」，$label（执行后自动停用）。"
                 }
             }
             "read_screen" -> {
@@ -396,14 +622,51 @@ class ToolRegistry(
                     "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
                 } else {
                     val id = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
-                    if (id <= 0) "请提供有效的正整数 node_id" else withAccessibility { it.clickByNodeId(id) }
+                    if (id <= 0) {
+                        "请提供有效的正整数 node_id"
+                    } else {
+                        withAccessibility { svc ->
+                            val info = svc.describeNodeForRisk(id)
+                            val label = info?.first ?: "#$id"
+                            val pkg = info?.second ?: svc.currentActivePackage()
+                            val (level, msg) = ActionSafetyGuard.classifyActionRisk(label, pkg)
+                            when (level) {
+                                RiskLevel.HARD_BLOCK -> msg ?: "安全硬拦截"
+                                RiskLevel.REQUIRE_CONFIRMATION -> {
+                                    val approved = confirmHighRisk?.invoke(
+                                        "敏感操作确认：点击「$label」",
+                                        "当前应用：$pkg\n$msg\n\n确认要继续执行本次点击吗？"
+                                    ) ?: false
+                                    if (approved) svc.clickByNodeId(id, bypassConfirmation = true)
+                                    else "用户未授权执行「$label」，已安全暂停并交还博士手动确认。"
+                                }
+                                RiskLevel.SAFE -> svc.clickByNodeId(id)
+                            }
+                        }
+                    }
                 }
             }
             "click_text" -> {
                 if (!settingsRepository.getConfig().allowAgentReadScreen) {
                     "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
                 } else {
-                    withAccessibility { it.clickByText(args.str("text")) }
+                    val query = args.str("text")
+                    withAccessibility { svc ->
+                        val pkg = svc.currentActivePackage()
+                        val (level, msg) = ActionSafetyGuard.classifyActionRisk(query, pkg)
+                        when (level) {
+                            RiskLevel.HARD_BLOCK -> msg ?: "安全硬拦截"
+                            RiskLevel.REQUIRE_CONFIRMATION -> {
+                                val approved = confirmHighRisk?.invoke(
+                                    "敏感操作确认：点击「$query」",
+                                    "当前应用：$pkg\n$msg\n\n确认要继续执行本次点击吗？"
+                                ) ?: false
+                                if (approved) svc.clickByText(query, bypassConfirmation = true)
+                                else "用户未授权执行「$query」，已安全暂停并交还博士手动确认。"
+                            }
+                            RiskLevel.SAFE -> svc.clickByText(query)
+                        }
+                    }
                 }
             }
             "tap_screen" -> {
@@ -412,8 +675,18 @@ class ToolRegistry(
                 } else {
                     val x = args["x"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
                     val y = args["y"]?.jsonPrimitive?.content?.toFloatOrNull() ?: 0f
-                    if (x <= 0f || y <= 0f) "请提供有效的正数坐标 (x, y)" else {
-                        ActionSafetyGuard.isHighRiskAction("tap($x,$y)") ?: withAccessibility { it.tapAt(x, y) }
+                    if (x <= 0f || y <= 0f) {
+                        "请提供有效的正数坐标 (x, y)"
+                    } else {
+                        withAccessibility { svc ->
+                            val pkg = svc.currentActivePackage()
+                            val (level, msg) = ActionSafetyGuard.classifyActionRisk("tap($x,$y)", pkg)
+                            if (level == RiskLevel.HARD_BLOCK) {
+                                msg ?: "安全硬拦截"
+                            } else {
+                                svc.tapAt(x, y)
+                            }
+                        }
                     }
                 }
             }
@@ -529,11 +802,47 @@ class ToolRegistry(
                     "已写入自我进化经验库：[${cat.label}] $content"
                 }
             }
+            "create_plan" -> {
+                val goal = args.str("goal")
+                val stepsRaw = args["steps"]
+                val stepList = when (stepsRaw) {
+                    is JsonArray -> stepsRaw.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }.filter { it.isNotEmpty() }
+                    else -> args.str("steps").lines().map {
+                        it.trim().removePrefix("- ").removePrefix("* ").replace(Regex("^\\d+[.)、]\\s*"), "")
+                    }.filter { it.isNotEmpty() }
+                }
+                if (goal.isBlank() || stepList.isEmpty()) {
+                    "创建计划失败：goal 和 steps 不能为空"
+                } else {
+                    val plan = planRepository.createPlan(goal, stepList)
+                    "已建立持久化任务计划「${plan.goal}」(id=${plan.id}, 共 ${plan.steps.size} 步)，每完成一步请调用 update_plan_step 附带客观证据。"
+                }
+            }
+            "update_plan_step" -> {
+                val planId = args.str("plan_id").ifBlank { null }
+                val stepIdx = args["step_index"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
+                val status = runCatching {
+                    PlanStepStatus.valueOf(args.str("status", "DONE").uppercase())
+                }.getOrDefault(PlanStepStatus.DONE)
+                val evidence = args.str("evidence")
+                if (stepIdx <= 0) {
+                    "请提供有效的 step_index (>=1)"
+                } else {
+                    val updated = planRepository.updateStep(planId, stepIdx, status, evidence)
+                    if (updated == null) {
+                        "未找到可更新的任务计划或步骤"
+                    } else {
+                        "已更新计划「${updated.goal}」第 $stepIdx 步 -> ${status.label}（计划总状态：${updated.status}）"
+                    }
+                }
+            }
+            "list_plans" -> planRepository.formatPlansSummary()
+            "get_usage_stats" -> usageRepository.formatSummary(settingsRepository.getConfig().modelName)
             else -> "未知工具: $name"
         }
     }
 
-    private inline fun withAccessibility(block: (CyberMateAccessibilityService) -> String): String {
+    private suspend inline fun withAccessibility(block: suspend (CyberMateAccessibilityService) -> String): String {
         val service = CyberMateAccessibilityService.instance
             ?: return "未开启 CyberMate 无障碍服务，请引导用户前往「权限中心」开启无障碍服务后再试。"
         return block(service)

@@ -13,8 +13,10 @@ import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
+import com.cybermate.app.data.UsageRepository
 import com.cybermate.app.update.UpdateManager
 
 class CyberMateApp : Application() {
@@ -26,6 +28,8 @@ class CyberMateApp : Application() {
     lateinit var chatRepository: ChatRepository
     lateinit var skillRepository: SkillRepository
     lateinit var evolutionRepository: EvolutionRepository
+    lateinit var planRepository: PlanRepository
+    lateinit var usageRepository: UsageRepository
     lateinit var deviceHelper: DeviceStatusHelper
     lateinit var openAiClient: OpenAiClient
     lateinit var scheduler: AutomationScheduler
@@ -44,6 +48,8 @@ class CyberMateApp : Application() {
         chatRepository = ChatRepository(this)
         skillRepository = SkillRepository(this)
         evolutionRepository = EvolutionRepository(this)
+        planRepository = PlanRepository(this)
+        usageRepository = UsageRepository(this)
         deviceHelper = DeviceStatusHelper(this)
         openAiClient = OpenAiClient()
         scheduler = AutomationScheduler(this)
@@ -57,6 +63,8 @@ class CyberMateApp : Application() {
             notificationRepository = notificationRepository,
             skillRepository = skillRepository,
             evolutionRepository = evolutionRepository,
+            planRepository = planRepository,
+            usageRepository = usageRepository,
             scheduler = scheduler
         )
         agentEngine = AgentEngine(
@@ -67,6 +75,8 @@ class CyberMateApp : Application() {
             chatRepository = chatRepository,
             skillRepository = skillRepository,
             evolutionRepository = evolutionRepository,
+            planRepository = planRepository,
+            usageRepository = usageRepository,
             deviceHelper = deviceHelper,
             openAiClient = openAiClient,
             toolRegistry = toolRegistry,
@@ -85,5 +95,6 @@ class CyberMateApp : Application() {
         notificationRepository.clear()
         skillRepository.resetToDefaults()
         evolutionRepository.clearAll()
+        planRepository.clearAll()
     }
 }

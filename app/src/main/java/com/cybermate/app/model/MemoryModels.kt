@@ -15,7 +15,17 @@ data class MemoryItem(
     val id: String,
     val category: MemoryCategory = MemoryCategory.FACT,
     val content: String,
+    val reason: String = "",
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class ProfileAuditEntry(
+    val field: String,
+    val oldValue: String,
+    val newValue: String,
+    val reason: String = "",
+    val timestamp: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -27,5 +37,6 @@ data class UserProfile(
     val frequentPlaces: String = "待观察",
     val communicationStyle: String = "自然直接",
     val recentFocus: String = "暂无",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val auditTrail: List<ProfileAuditEntry> = emptyList()
 )

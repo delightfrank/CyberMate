@@ -37,6 +37,11 @@ class AutomationScheduler(private val context: Context) {
             .build()
 
         when (rule.triggerType) {
+            TriggerType.ONE_SHOT_TIME -> {
+                wm.cancelUniqueWork(uniqueName)
+                val triggerAt = computeOneShotTriggerMillis(rule.triggerValue)
+                scheduleExactOrIdleAlarm(rule.id, triggerAt)
+            }
             TriggerType.DAILY_TIME -> {
                 wm.cancelUniqueWork(uniqueName)
                 scheduleDailyAlarm(rule.id, rule.triggerValue)
@@ -80,14 +85,18 @@ class AutomationScheduler(private val context: Context) {
     }
 
     private fun scheduleDailyAlarm(ruleId: String, hhmm: String) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val triggerAt = computeNextDailyTriggerMillis(hhmm)
+        scheduleExactOrIdleAlarm(ruleId, triggerAt)
+    }
+
+    private fun scheduleExactOrIdleAlarm(ruleId: String, triggerAtMillis: Long) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pi = buildAlarmPendingIntent(ruleId) ?: return
         val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
         if (canExact) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         } else {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         }
     }
 
@@ -129,12 +138,71 @@ class AutomationScheduler(private val context: Context) {
             return target.timeInMillis
         }
 
+        fun computeOneShotTriggerMillis(
+            value: String,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long {
+            val clean = value.trim().lowercase(Locale.ROOT)
+            val relMinMatch = Regex("^\\+?(\\d+)\\s*m(?:in)?$").find(clean)
+            if (relMinMatch != null) {
+                val mins = relMinMatch.groupValues[1].toLongOrNull()?.coerceIn(1L, 10080L) ?: 10L
+                return nowMillis + mins * 60_000L
+            }
+            val relHourMatch = Regex("^\\+?(\\d+)\\s*h(?:our)?$").find(clean)
+            if (relHourMatch != null) {
+                val hours = relHourMatch.groupValues[1].toLongOrNull()?.coerceIn(1L, 168L) ?: 1L
+                return nowMillis + hours * 3_600_000L
+            }
+            val fullDateRegex = Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})$")
+            fullDateRegex.find(clean)?.let { m ->
+                val y = m.groupValues[1].toInt()
+                val mo = m.groupValues[2].toInt().coerceIn(1, 12) - 1
+                val d = m.groupValues[3].toInt().coerceIn(1, 31)
+                val h = m.groupValues[4].toInt().coerceIn(0, 23)
+                val min = m.groupValues[5].toInt().coerceIn(0, 59)
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.YEAR, y)
+                    set(Calendar.MONTH, mo)
+                    set(Calendar.DAY_OF_MONTH, d)
+                    set(Calendar.HOUR_OF_DAY, h)
+                    set(Calendar.MINUTE, min)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return cal.timeInMillis.coerceAtLeast(nowMillis + 5_000L)
+            }
+            val mdRegex = Regex("^(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})$")
+            mdRegex.find(clean)?.let { m ->
+                val mo = m.groupValues[1].toInt().coerceIn(1, 12) - 1
+                val d = m.groupValues[2].toInt().coerceIn(1, 31)
+                val h = m.groupValues[3].toInt().coerceIn(0, 23)
+                val min = m.groupValues[4].toInt().coerceIn(0, 59)
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.MONTH, mo)
+                    set(Calendar.DAY_OF_MONTH, d)
+                    set(Calendar.HOUR_OF_DAY, h)
+                    set(Calendar.MINUTE, min)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return cal.timeInMillis.coerceAtLeast(nowMillis + 5_000L)
+            }
+            return computeNextDailyTriggerMillis(value, nowMillis)
+        }
+
         fun formatNextTriggerLabel(
             triggerType: TriggerType,
             triggerValue: String,
             nowMillis: Long = System.currentTimeMillis()
         ): String {
             return when (triggerType) {
+                TriggerType.ONE_SHOT_TIME -> {
+                    val next = computeOneShotTriggerMillis(triggerValue, nowMillis)
+                    val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+                    "一次性定时：${sdf.format(Date(next))}"
+                }
                 TriggerType.DAILY_TIME -> {
                     val next = computeNextDailyTriggerMillis(triggerValue, nowMillis)
                     val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
