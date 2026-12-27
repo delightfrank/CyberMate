@@ -1652,4 +1652,64 @@ class CyberMateCoreTest {
         assertEquals(1, filtered.size)
         assertEquals("n1", filtered.first().id)
     }
+
+    @Test
+    fun systemShortcutHelper_formatsAppCapabilitiesSummaryAccurately() {
+        val snapshot = com.cybermate.app.data.AppCapabilitiesSnapshot(
+            versionName = "0.14.1",
+            versionCode = 26,
+            pinnedWidgetCount = 1,
+            pinWidgetSupported = true,
+            quickTileRegistered = true,
+            quickTileAddSupported = true,
+            shareIntentRegistered = true,
+            accessibilityOnline = false,
+            backupSupported = true
+        )
+        val summary = snapshot.formatSummary()
+        assertTrue(summary.contains("v0.14.1"))
+        assertTrue(summary.contains("versionCode 26"))
+        assertTrue(summary.contains("已添加 1 个"))
+        assertTrue(summary.contains("阿米娅看屏"))
+        assertTrue(summary.contains("已在清单注册"))
+        assertTrue(summary.contains("发给阿米娅"))
+        assertTrue(summary.contains("未开启或已被系统回收"))
+        assertTrue(summary.contains("本地 JSON 整包备份/恢复"))
+    }
+
+    @Test
+    fun toolRegistry_routesGetAppCapabilitiesForSystemFeatureQueries() {
+        val allTools = listOf(
+            "get_device_status", "get_app_capabilities", "get_usage_stats", "list_automation_rules"
+        ).map { name ->
+            OpenAiToolDefDto(
+                function = OpenAiFunctionDefDto(
+                    name = name,
+                    description = name,
+                    parameters = kotlinx.serialization.json.JsonObject(emptyMap())
+                )
+            )
+        }
+        val selectedNames = ToolRegistry.selectToolsForContext(
+            allTools = allTools,
+            queryText = "我找不到桌面小组件和快捷磁贴，分享功能装上了吗",
+            hasImagesInConversation = false,
+            hasGuiHistory = false,
+            isLiteMode = false,
+            isAutonomous = false
+        ).map { it.function.name }
+
+        assertTrue(selectedNames.contains("get_app_capabilities"))
+
+        val casualNames = ToolRegistry.selectToolsForContext(
+            allTools = allTools,
+            queryText = "你好",
+            hasImagesInConversation = false,
+            hasGuiHistory = false,
+            isLiteMode = false,
+            isAutonomous = false
+        ).map { it.function.name }
+
+        assertFalse(casualNames.contains("get_app_capabilities"))
+    }
 }

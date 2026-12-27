@@ -54,8 +54,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.cybermate.app.data.AppCapabilitiesSnapshot
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PermissionItemStatus
+import com.cybermate.app.data.SystemShortcutHelper
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.security.QuietHoursGuard
 import com.cybermate.app.ui.theme.AppTheme
@@ -72,6 +74,8 @@ fun PermissionsScreen(
     val colors = AppTheme.colors
     var subTab by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
+    var capabilities by remember { mutableStateOf(SystemShortcutHelper.getCapabilitiesSnapshot(context)) }
+    var shortcutFeedback by remember { mutableStateOf<String?>(null) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -95,6 +99,7 @@ fun PermissionsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 items = PermissionHelper.checkAll(context)
+                capabilities = SystemShortcutHelper.getCapabilitiesSnapshot(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -133,6 +138,26 @@ fun PermissionsScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+        item {
+            SystemShortcutsCard(
+                capabilities = capabilities,
+                feedback = shortcutFeedback,
+                onPinWidget = {
+                    shortcutFeedback = SystemShortcutHelper.requestPinWidget(context)
+                    capabilities = SystemShortcutHelper.getCapabilitiesSnapshot(context)
+                },
+                onAddTile = {
+                    SystemShortcutHelper.requestAddQuickSettingsTile(context) { msg ->
+                        shortcutFeedback = msg
+                        capabilities = SystemShortcutHelper.getCapabilitiesSnapshot(context)
+                    }
+                },
+                onTestShare = {
+                    shortcutFeedback = SystemShortcutHelper.launchShareChooserTest(context)
+                }
+            )
+        }
+
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = colors.surface),
@@ -483,6 +508,101 @@ private fun PermissionCard(
                     ) {
                         Text("去授权", fontWeight = FontWeight.SemiBold)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemShortcutsCard(
+    capabilities: AppCapabilitiesSnapshot,
+    feedback: String?,
+    onPinWidget: () -> Unit,
+    onAddTile: () -> Unit,
+    onTestShare: () -> Unit
+) {
+    val colors = AppTheme.colors
+    Card(
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "系统快捷入口（一键添加，免手动翻找）",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "桌面已挂小组件：${capabilities.pinnedWidgetCount} 个 · 磁贴清单：${if (capabilities.quickTileRegistered) "已注册" else "未注册"} · 分享直达：${if (capabilities.shareIntentRegistered) "已注册" else "未注册"}",
+                fontSize = 12.sp,
+                color = colors.textSecondary,
+                lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onPinWidget,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("一键加桌面组件", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                Button(
+                    onClick = onAddTile,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.surfaceElevated,
+                        contentColor = colors.textPrimary
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("添加看屏磁贴", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onTestShare,
+                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("拉起系统分享面板查找「发给阿米娅」", fontSize = 12.sp, color = colors.textPrimary)
+            }
+            if (!feedback.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = colors.surfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = feedback,
+                        fontSize = 12.sp,
+                        color = colors.textPrimary,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
         }

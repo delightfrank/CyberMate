@@ -19,6 +19,7 @@ import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
+import com.cybermate.app.data.SystemShortcutHelper
 import com.cybermate.app.data.UsageRepository
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.LessonCategory
@@ -480,6 +481,11 @@ class ToolRegistry(
         toolDef(
             name = "get_usage_stats",
             description = "查看今日与累计 Token 用量及估算费用。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "get_app_capabilities",
+            description = "检查当前客户端真实版本、桌面小组件挂载数、下拉快捷磁贴注册、系统分享直达、无障碍在线状态与备份支持情况。",
             properties = buildJsonObject {}
         ),
         toolDef(
@@ -1147,6 +1153,7 @@ class ToolRegistry(
             }
             "list_plans" -> planRepository.formatPlansSummary()
             "get_usage_stats" -> usageRepository.formatSummary(settingsRepository.getConfig().modelName)
+            "get_app_capabilities" -> SystemShortcutHelper.getCapabilitiesSnapshot(context).formatSummary()
             "verify_skill" -> verifySkillById(args.str("skill_id_or_name"))
             "read_image" -> executeReadChatImage(
                 imagePathArg = args.str("image_path", "latest"),
@@ -1207,7 +1214,10 @@ class ToolRegistry(
             "list_automation_rules", "run_skill", "list_skills", "get_usage_stats"
         )
 
-        private val AUDIT_KEYWORDS = listOf("检查", "排查", "盘点", "状态", "自检", "诊断", "清单", "全部", "问题", "反馈")
+        private val AUDIT_KEYWORDS = listOf(
+            "检查", "排查", "盘点", "状态", "自检", "诊断", "清单", "全部", "问题", "反馈",
+            "版本", "磁贴", "小组件", "分享", "备份", "能力"
+        )
         private val AUTOMATION_KEYWORDS = listOf("定时", "闹钟", "叫醒", "规则", "提醒", "归档", "免打扰", "安静", "熬夜", "重试", "日志", "停用", "删", "日历", "日程")
         val GUI_INTENT_KEYWORDS = listOf("打开", "点击", "点一下", "点开", "点选", "搜索", "滑动", "下滑", "上滑", "返回", "屏幕", "应用", "app", "微信", "b站", "网易云", "抖音", "淘宝", "小红书", "高德", "设置", "网址", "链接")
         private val VISION_KEYWORDS = listOf("图", "照", "相册", "截屏", "截图", "ocr", "二维码", "验证码", "取件码", "发票", "报错", "看下", "识图")
@@ -1252,7 +1262,8 @@ class ToolRegistry(
                             "get_automation_logs", "check_automation_health", "schedule_delayed_retry",
                             "update_quiet_hours", "set_system_alarm", "add_calendar_event",
                             "deduplicate_memories", "clear_profile_field",
-                            "list_plans", "verify_skill", "get_recent_notifications"
+                            "list_plans", "verify_skill", "get_recent_notifications",
+                            "get_app_capabilities"
                         )
                     )
                 }
