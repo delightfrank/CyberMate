@@ -19,7 +19,11 @@ data class PreflightReport(
 
 object AutomationDiagnostics {
 
-    fun runPreflight(context: Context, config: ApiConfig): PreflightReport {
+    fun runPreflight(
+        context: Context,
+        config: ApiConfig,
+        activeRuleCount: Int = -1
+    ): PreflightReport {
         val notifOk = PermissionHelper.isNotificationGranted(context)
         val exactOk = PermissionHelper.canScheduleExactAlarms(context)
         val batteryOk = PermissionHelper.isIgnoringBatteryOptimizations(context)
@@ -61,30 +65,50 @@ object AutomationDiagnostics {
             )
         )
 
-        val perceptionItems = listOf(
-            ChannelCheckItem(
-                name = "无障碍服务（读屏与截屏识字）",
-                passed = accOk,
-                detail = when {
-                    accOk -> "已连接，支持读屏、跨 App 操作与实时截屏 OCR"
-                    accEnabled && !accBound -> "系统无障碍开关已开但服务未绑定，请先关闭再重新开启一次"
-                    else -> "未在系统无障碍中开启，read_screen 与 capture_screen_ocr 不可用"
-                }
-            ),
-            ChannelCheckItem(
-                name = "通知使用权（取件码与账单感知）",
-                passed = notifListenerOk,
-                detail = if (notifListenerOk) "已开启，可自动捕获取件码与通知" else "未开启，get_recent_notifications 无法读取外部应用通知"
+        val perceptionItems = buildList {
+            add(
+                ChannelCheckItem(
+                    name = "无障碍服务（读屏与截屏识字）",
+                    passed = accOk,
+                    detail = when {
+                        accOk -> "已连接，支持读屏、跨 App 操作与实时截屏 OCR"
+                        accEnabled && !accBound -> "系统无障碍开关已开但服务未绑定，请先关闭再重新开启一次"
+                        else -> "未在系统无障碍中开启，read_screen 与 capture_screen_ocr 不可用"
+                    }
+                )
             )
-        )
+            add(
+                ChannelCheckItem(
+                    name = "通知使用权（取件码与账单感知）",
+                    passed = notifListenerOk,
+                    detail = if (notifListenerOk) "已开启，可自动捕获取件码与通知" else "未开启，get_recent_notifications 无法读取外部应用通知"
+                )
+            )
+            if (activeRuleCount >= 0) {
+                add(
+                    ChannelCheckItem(
+                        name = "已启用定时规则",
+                        passed = activeRuleCount > 0,
+                        detail = if (activeRuleCount > 0) {
+                            "当前有 $activeRuleCount 条生效规则待调度"
+                        } else {
+                            "当前为 0 条启用规则：通道正常但没有任何待执行的定时任务"
+                        }
+                    )
+                )
+            }
+        }
 
         val items = coreItems + perceptionItems
         val coreAllOk = coreItems.all { it.passed }
         val failedCore = coreItems.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
         val failedExt = perceptionItems.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
+        val noActiveRulesNote = if (activeRuleCount == 0) "，但当前没有任何启用中的定时规则（0 条生效）" else ""
         val summary = when {
             items.all { it.passed } ->
-                "✅ 全部 7 项通道自检通过（定时核心 5 项 + 无障碍读屏/截屏 + 通知感知均就绪）。"
+                "✅ 全部 ${items.size} 项通道与规则自检通过（定时核心 5 项 + 无障碍读屏/截屏 + 通知感知 + 生效规则均就绪）。"
+            coreAllOk && activeRuleCount == 0 ->
+                "⚠️ 定时核心 5 项通过$noActiveRulesNote；未开启扩展/异常项：$failedExt。"
             coreAllOk ->
                 "⚠️ 定时核心 5 项通过，但视觉/感知扩展未全开：$failedExt（不影响定时提醒，但影响读屏/截屏识字或通知抓取）。"
             else -> {
