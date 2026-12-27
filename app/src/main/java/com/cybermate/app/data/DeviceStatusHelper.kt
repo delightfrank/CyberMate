@@ -20,6 +20,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -216,6 +218,55 @@ class DeviceStatusHelper(private val context: Context) {
             "已打开链接：$clean"
         }.getOrElse { err ->
             "无法打开链接「$clean」(${err.message})"
+        }
+    }
+
+    fun setSystemAlarm(
+        hour: Int,
+        minute: Int,
+        label: String,
+        skipUi: Boolean = false
+    ): String {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val timeText = String.format(Locale.CHINA, "%02d:%02d", h, m)
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, h)
+            putExtra(AlarmClock.EXTRA_MINUTES, m)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "CyberMate 叫醒" })
+            putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            "[ok=true, target=system_alarm, time=$timeText] 已发起设置系统原生闹钟 $timeText「${label.ifBlank { "CyberMate 叫醒" }}」（由系统时钟可靠响铃兜底）"
+        }.getOrElse { err ->
+            "[ok=false, target=system_alarm, time=$timeText] 无法拉起系统闹钟（${err.message}），请确认系统时钟支持或授予设置闹钟权限"
+        }
+    }
+
+    fun addCalendarEvent(
+        title: String,
+        startMillis: Long,
+        endMillis: Long,
+        description: String = ""
+    ): String {
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            putExtra(CalendarContract.Events.TITLE, title.ifBlank { "CyberMate 日程提醒" })
+            putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
+            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis.coerceAtLeast(startMillis + 15 * 60_000L))
+            if (description.isNotBlank()) {
+                putExtra(CalendarContract.Events.DESCRIPTION, description)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+        return runCatching {
+            context.startActivity(intent)
+            "[ok=true, target=system_calendar, start=${sdf.format(Date(startMillis))}] 已拉起系统日历写入日程「${title}」（${sdf.format(Date(startMillis))}）"
+        }.getOrElse { err ->
+            "[ok=false, target=system_calendar] 无法打开系统日历写入日程（${err.message}）"
         }
     }
 

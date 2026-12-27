@@ -76,6 +76,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.cybermate.app.BuildConfig
+import com.cybermate.app.IncomingSharePayload
 import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.agent.ConfirmationDecision
 import com.cybermate.app.agent.PendingConfirmation
@@ -118,6 +120,10 @@ fun ChatScreen(
     isLiteModeActive: Boolean = false,
     onStartNewChat: () -> Unit = {},
     voiceHelper: VoiceAssistantHelper? = null,
+    onTranscribeAudio: (suspend (File) -> Result<String>)? = null,
+    incomingShare: IncomingSharePayload? = null,
+    onConsumeIncomingShare: () -> Unit = {},
+    dailyBriefingHint: String = "",
     streamingText: String = "",
     streamingReasoning: String = "",
     liveProgress: String? = null,
@@ -153,7 +159,30 @@ fun ChatScreen(
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var localMediaError by remember { mutableStateOf<String?>(null) }
     var isListening by remember { mutableStateOf(false) }
+    var isUsingFallbackRecorder by remember { mutableStateOf(false) }
+    var isTranscribingAudio by remember { mutableStateOf(false) }
     var expandPlanCard by remember { mutableStateOf(false) }
+    var hasStagedShare by remember { mutableStateOf(false) }
+
+    LaunchedEffect(incomingShare?.id) {
+        val payload = incomingShare ?: return@LaunchedEffect
+        if (payload.text.isNotBlank()) {
+            input = payload.text
+        }
+        payload.imageUris.take(4).forEach { uri ->
+            AttachmentHelper.prepareImage(context, uri).fold(
+                onSuccess = { img ->
+                    localMediaError = null
+                    pendingImages.add(img)
+                },
+                onFailure = { err ->
+                    localMediaError = err.message
+                }
+            )
+        }
+        hasStagedShare = payload.text.isNotBlank() || payload.imageUris.isNotEmpty()
+        onConsumeIncomingShare()
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -240,18 +269,35 @@ fun ChatScreen(
 
     val startVoiceInput = {
         localMediaError = null
-        isListening = true
-        voiceHelper?.startListening(
-            onPartial = { partial -> input = partial },
-            onFinal = { finalText ->
-                isListening = false
-                if (finalText.isNotBlank()) input = finalText
-            },
-            onError = { errMsg ->
-                isListening = false
-                localMediaError = errMsg
-            }
-        )
+        if (voiceHelper?.isNativeSpeechAvailable() == true) {
+            isUsingFallbackRecorder = false
+            isListening = true
+            voiceHelper.startListening(
+                onPartial = { partial -> input = partial },
+                onFinal = { finalText ->
+                    isListening = false
+                    if (finalText.isNotBlank()) input = finalText
+                },
+                onError = { errMsg ->
+                    isListening = false
+                    localMediaError = errMsg
+                }
+            )
+        } else if (voiceHelper != null && onTranscribeAudio != null) {
+            voiceHelper.startFallbackRecording().fold(
+                onSuccess = {
+                    isUsingFallbackRecorder = true
+                    isListening = true
+                },
+                onFailure = { err ->
+                    isUsingFallbackRecorder = false
+                    isListening = false
+                    localMediaError = "无法开始录音：${err.message}"
+                }
+            )
+        } else {
+            localMediaError = "当前设备无系统语音识别服务，且未启用录音转写"
+        }
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(
@@ -358,6 +404,26 @@ fun ChatScreen(
                         modifier = Modifier.clickable { onStartNewChat() }
                     )
                 }
+            }
+        }
+        if (dailyBriefingHint.isNotBlank()) {
+            Surface(
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 3.dp)
+                    .clickable(enabled = !isSending) {
+                        onSend("请结合最近捕获的取件码通知和当前生效自动化规则，给我一份简明的今日待办汇总。", emptyList(), emptyList())
+                    }
+            ) {
+                Text(
+                    text = "📋 $dailyBriefingHint · 点此一键汇总",
+                    fontSize = 11.sp,
+                    color = colors.cyan,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
         if (activePlan != null) {
@@ -907,6 +973,39 @@ fun ChatScreen(
             }
         }
 
+        if (hasStagedShare && (input.isNotBlank() || pendingImages.isNotEmpty()) && !isSending) {
+            val quickIntents = listOf(
+                "📝 提炼总结" to "请提炼并总结以下内容的核心重点：",
+                "🔍 提取码/报错" to "请提取以下内容中的取件码、验证码或关键报错信息：",
+                "💬 高情商回复" to "请帮我为以下消息写 2 条自然高情商的回复：",
+                "🧠 记住信息" to "请记住以下关键信息并存入合适分类："
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickIntents.forEach { (chipLabel, promptPrefix) ->
+                    AssistChip(
+                        onClick = {
+                            val combined = if (input.isNotBlank()) "$promptPrefix\n\n${input.trim()}" else promptPrefix
+                            val imgs = pendingImages.toList()
+                            val fls = pendingFiles.toList()
+                            input = ""
+                            pendingImages.clear()
+                            pendingFiles.clear()
+                            showAttachStrip = false
+                            hasStagedShare = false
+                            onSend(combined, imgs, fls)
+                        },
+                        label = { Text(chipLabel, fontSize = 11.sp, color = colors.cyan) }
+                    )
+                }
+            }
+        }
+
         // 统一简约胶囊输入栏
         val plusRotation by animateFloatAsState(
             targetValue = if (showAttachStrip) 45f else 0f,
@@ -954,8 +1053,12 @@ fun ChatScreen(
                 ) {
                     if (input.isEmpty()) {
                         Text(
-                            text = if (isListening) "正在聆听说话…" else "给 ${petState.name} 发消息…",
-                            color = if (isListening) colors.cyan else colors.textSecondary,
+                            text = when {
+                                isTranscribingAudio -> "正在语音转文字…"
+                                isListening -> if (isUsingFallbackRecorder) "正在录音，再点红色方块结束…" else "正在聆听说话…"
+                                else -> "给 ${petState.name} 发消息…"
+                            },
+                            color = if (isListening || isTranscribingAudio) colors.cyan else colors.textSecondary,
                             fontSize = 15.sp
                         )
                     }
@@ -976,10 +1079,40 @@ fun ChatScreen(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(enabled = !isTranscribingAudio) {
                                 if (isListening) {
-                                    voiceHelper.stopListening()
-                                    isListening = false
+                                    if (isUsingFallbackRecorder) {
+                                        isListening = false
+                                        isUsingFallbackRecorder = false
+                                        val recorded = voiceHelper.stopFallbackRecording()
+                                        if (recorded != null && onTranscribeAudio != null) {
+                                            isTranscribingAudio = true
+                                            scope.launch {
+                                                try {
+                                                    onTranscribeAudio(recorded).fold(
+                                                        onSuccess = { text ->
+                                                            if (text.isNotBlank()) {
+                                                                input = if (input.isBlank()) text else "${input.trim()} $text"
+                                                            } else {
+                                                                localMediaError = "未识别出清晰语音内容"
+                                                            }
+                                                        },
+                                                        onFailure = { err ->
+                                                            localMediaError = err.message
+                                                        }
+                                                    )
+                                                } finally {
+                                                    recorded.delete()
+                                                    isTranscribingAudio = false
+                                                }
+                                            }
+                                        } else {
+                                            localMediaError = "录音时间过短或文件为空"
+                                        }
+                                    } else {
+                                        voiceHelper.stopListening()
+                                        isListening = false
+                                    }
                                 } else {
                                     val hasMic = ContextCompat.checkSelfPermission(
                                         context,
@@ -1023,6 +1156,7 @@ fun ChatScreen(
                                     pendingImages.clear()
                                     pendingFiles.clear()
                                     showAttachStrip = false
+                                    hasStagedShare = false
                                     onSend(text, imgs, fls)
                                 }
                             }

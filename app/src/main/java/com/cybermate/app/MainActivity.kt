@@ -1,7 +1,9 @@
 package com.cybermate.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -40,6 +42,9 @@ class MainActivity : ComponentActivity() {
         }
 
         val app = application as CyberMateApp
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent, app)
+        }
         setContent {
             val config by app.settingsRepository.configFlow.collectAsState(initial = ApiConfig())
             val systemDark = isSystemInDarkTheme()
@@ -64,5 +69,58 @@ class MainActivity : ComponentActivity() {
                 MainScreen(app = app)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val app = application as? CyberMateApp ?: return
+        handleIncomingIntent(intent, app)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?, app: CyberMateApp) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_OPEN_PERMISSIONS, false)) {
+            app.emitIncomingShare(IncomingSharePayload(openPermissionsTab = true))
+            return
+        }
+        val action = intent.action
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
+        val extraText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+        val combinedText = listOf(subject, extraText).filter { it.isNotBlank() }.distinct().joinToString("\n")
+
+        when (action) {
+            Intent.ACTION_SEND -> {
+                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                val imageUris = if (uri != null && (intent.type?.startsWith("image/") == true || intent.type.isNullOrBlank())) {
+                    listOf(uri)
+                } else {
+                    emptyList()
+                }
+                if (combinedText.isNotBlank() || imageUris.isNotEmpty()) {
+                    app.emitIncomingShare(IncomingSharePayload(text = combinedText, imageUris = imageUris))
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                }
+                if (combinedText.isNotBlank() || uris.isNotEmpty()) {
+                    app.emitIncomingShare(IncomingSharePayload(text = combinedText, imageUris = uris.take(4)))
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_PERMISSIONS = "extra_open_permissions"
     }
 }

@@ -42,4 +42,15 @@
         android:text="随时待命，今天想让我帮你处理什么？"
         android:textColor="#B4B4B4"
         android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/widget_summary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text=""
+        android:textColor="#38BDF8"
+        android:textSize="11sp" />
 </LinearLayout>

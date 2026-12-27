@@ -18,13 +18,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -127,6 +131,34 @@ class OpenAiClient {
             tools = null
         )
         return result.map { it.content ?: "连接成功" }
+    }
+
+    suspend fun transcribeAudio(config: ApiConfig, audioFile: File): Result<String> = withContext(Dispatchers.IO) {
+        validateConfig(config)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        if (!audioFile.exists() || audioFile.length() <= 0L) {
+            return@withContext Result.failure(IllegalStateException("录音文件为空"))
+        }
+        val endpoint = config.baseUrl.trimEnd('/') + "/audio/transcriptions"
+        val model = resolveSttModelName(config)
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("model", model)
+            .addFormDataPart("file", audioFile.name, audioFile.asRequestBody("audio/mp4".toMediaType()))
+            .build()
+        val request = Request.Builder()
+            .url(endpoint)
+            .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
+            .post(body)
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("语音转文字失败 (${resp.code}): ${raw.take(180)}")
+                }
+                parseTranscriptionResponse(raw)
+            }
+        }
     }
 
     private fun validateConfig(config: ApiConfig): String? {
@@ -259,6 +291,23 @@ class OpenAiClient {
             ignoreUnknownKeys = true
             encodeDefaults = true
             explicitNulls = false
+        }
+
+        fun resolveSttModelName(config: ApiConfig): String {
+            val custom = config.sttModelName.trim()
+            if (custom.isNotEmpty()) return custom
+            return if (config.baseUrl.contains("siliconflow", ignoreCase = true)) {
+                "FunAudioLLM/SenseVoiceSmall"
+            } else {
+                "whisper-1"
+            }
+        }
+
+        fun parseTranscriptionResponse(rawJson: String): String {
+            val obj = runCatching {
+                defaultJson.decodeFromString<JsonObject>(rawJson)
+            }.getOrNull() ?: return rawJson.trim()
+            return obj["text"]?.jsonPrimitive?.content?.trim().orEmpty()
         }
 
         fun serializeRequestJson(payload: OpenAiChatRequest, json: Json = defaultJson): String {

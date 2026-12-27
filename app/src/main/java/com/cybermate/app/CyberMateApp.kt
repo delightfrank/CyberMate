@@ -1,6 +1,7 @@
 package com.cybermate.app
 
 import android.app.Application
+import android.net.Uri
 import com.cybermate.app.accessibility.FloatingStopOverlay
 import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.OpenAiClient
@@ -18,8 +19,36 @@ import com.cybermate.app.data.SettingsRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.data.UsageRepository
 import com.cybermate.app.update.UpdateManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+
+data class IncomingSharePayload(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String = "",
+    val imageUris: List<Uri> = emptyList(),
+    val openPermissionsTab: Boolean = false,
+    val autoPromptHint: String = ""
+)
 
 class CyberMateApp : Application() {
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _incomingShare = MutableStateFlow<IncomingSharePayload?>(null)
+    val incomingShare: StateFlow<IncomingSharePayload?> = _incomingShare.asStateFlow()
+
+    fun emitIncomingShare(payload: IncomingSharePayload) {
+        _incomingShare.value = payload
+    }
+
+    fun consumeIncomingShare() {
+        _incomingShare.value = null
+    }
+
     lateinit var settingsRepository: SettingsRepository
     lateinit var memoryRepository: MemoryRepository
     lateinit var petRepository: PetRepository
