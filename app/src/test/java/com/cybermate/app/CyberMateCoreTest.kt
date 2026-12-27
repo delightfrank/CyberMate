@@ -6,6 +6,7 @@ import com.cybermate.app.accessibility.ScreenNodeInfo
 import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.HtmlTextExtractor
 import com.cybermate.app.agent.OpenAiClient
+import com.cybermate.app.agent.ToolRegistry
 import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AppAliasMatcher
 import com.cybermate.app.data.AttachmentHelper
@@ -30,11 +31,13 @@ import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.NotificationTag
 import com.cybermate.app.model.OpenAiChatRequest
 import com.cybermate.app.model.OpenAiDeltaDto
+import com.cybermate.app.model.OpenAiFunctionDefDto
 import com.cybermate.app.model.OpenAiFunctionDeltaDto
 import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.OpenAiStreamChoiceDto
 import com.cybermate.app.model.OpenAiStreamChunkDto
 import com.cybermate.app.model.OpenAiToolCallDeltaDto
+import com.cybermate.app.model.OpenAiToolDefDto
 import com.cybermate.app.model.PetMood
 import com.cybermate.app.model.PlanStepStatus
 import com.cybermate.app.model.SkillType
@@ -43,6 +46,7 @@ import com.cybermate.app.model.TriggerType
 import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.notification.NotificationClassifier
+import kotlinx.serialization.json.JsonObject
 import com.cybermate.app.security.PrivacyGuard
 import com.cybermate.app.security.QuietHoursGuard
 import com.cybermate.app.ui.components.MdSegment
@@ -55,6 +59,8 @@ import com.cybermate.app.vision.OcrLineBlock
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -1128,5 +1134,197 @@ class CyberMateCoreTest {
         val replyMatches = SkillRepository.matchSkillsForQuery(skills, "帮我高情商婉拒一下同事", limit = 2)
         assertEquals(1, replyMatches.size)
         assertEquals("s_reply", replyMatches.first().id)
+    }
+
+    @Test
+    fun automationRepository_cascadesRuleDisableAndDeleteToMemoryAndRecordsReason() {
+        val tempDir = File.createTempFile("cascade_rule_mem_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val autoRepo = AutomationRepository(tempDir)
+        val memRepo = MemoryRepository(tempDir)
+        autoRepo.onRulesChanged = { rules -> memRepo.reconcileWithActiveRules(rules) }
+
+        val r1 = autoRepo.addRule(
+            AutomationRule(
+                id = "rule_wake_1",
+                name = "一次性早八提醒",
+                triggerType = TriggerType.ONE_SHOT_TIME,
+                triggerValue = "2026-12-28 08:00",
+                actionPrompt = "叫醒博士"
+            )
+        )
+        memRepo.addMemory(
+            content = "已设 12-28 08:00 早起提醒",
+            category = MemoryCategory.EVENT,
+            reason = "用户设定叫醒",
+            relatedRuleId = r1.id
+        )
+        assertFalse(memRepo.memories.value.first().isExpired())
+
+        // Disabling rule records disabledReason, logs event, and cascades expiry to linked memory
+        autoRepo.toggleRule(r1.id, false, reason = "用户临时取消")
+        assertEquals("用户临时取消", autoRepo.getRule(r1.id)?.disabledReason)
+        assertTrue(autoRepo.logs.value.any { it.ruleId == r1.id && it.summary.contains("用户临时取消") })
+        val expiredMem = memRepo.memories.value.first()
+        assertTrue(expiredMem.isExpired())
+        assertTrue(expiredMem.reason.contains("关联规则已删除/停用"))
+
+        // Re-enable rule and test delete cascade as well
+        autoRepo.toggleRule(r1.id, true)
+        assertEquals("", autoRepo.getRule(r1.id)?.disabledReason)
+        memRepo.addMemory("第二条关联提醒", MemoryCategory.EVENT, relatedRuleId = r1.id)
+        autoRepo.deleteRule(r1.id)
+        assertTrue(memRepo.memories.value.all { it.isExpired() })
+    }
+
+    @Test
+    fun memoryRepository_deduplicatesSimilarMemoriesAndSkipsProfileDuplicates() {
+        val tempDir = File.createTempFile("mem_dedup_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        // Seed duplicate legacy memories directly in memory.json
+        val rawJson = """
+            [
+              {"id":"m1","category":"FACT","content":"用户MBTI性格是ENTP，思维跳跃","reason":"对话提及","createdAt":4000},
+              {"id":"m2","category":"FACT","content":"MBTI是ENTP型人格","reason":"画像补充","createdAt":3000},
+              {"id":"m3","category":"PREFERENCE","content":"平时喜欢用网易云听摇滚和纯音乐","reason":"聊到歌单","createdAt":2000},
+              {"id":"m4","category":"PREFERENCE","content":"平时喜欢用网易云听纯音乐","reason":"闲聊","createdAt":1000}
+            ]
+        """.trimIndent()
+        File(tempDir, "memory.json").writeText(rawJson)
+
+        val repo = MemoryRepository(tempDir)
+        assertEquals(4, repo.memories.value.size)
+
+        val mergedCount = repo.deduplicateAndMergeMemories()
+        assertEquals(2, mergedCount)
+        assertEquals(2, repo.memories.value.size)
+
+        // Adding another overlapping memory merges in-place instead of growing count
+        repo.addMemory("MBTI为ENTP型", MemoryCategory.FACT, reason = "再次确认")
+        assertEquals(2, repo.memories.value.size)
+
+        // Once personality & interests are stored on profile, tiered context skips double-injecting those memories
+        repo.updateProfileField("personality", "ENTP", reason = "整理画像")
+        repo.updateProfileField("interests", "平时喜欢用网易云听摇滚和纯音乐", reason = "整理画像")
+        repo.addMemory("对咖啡因敏感，下午不喝浓缩", MemoryCategory.PREFERENCE)
+
+        val contextBlock = repo.buildTieredContextBlock("推荐今晚听的歌", maxMemories = 8)
+        assertTrue(contextBlock.contains("ENTP")) // present in profile summary
+        assertTrue(contextBlock.contains("对咖啡因敏感")) // non-duplicate memory kept
+        assertFalse(contextBlock.contains("MBTI性格是ENTP")) // duplicate skipped
+    }
+
+    @Test
+    fun toolRegistry_prunesToolsByIntentAndLiteModeControlsContext() {
+        val dummyNames = listOf(
+            "get_device_status", "save_memory", "update_user_profile", "delete_memory",
+            "list_memories_and_profile", "send_notification", "create_automation_rule",
+            "list_automation_rules", "run_skill", "list_skills", "get_usage_stats",
+            "open_app", "click_node", "read_screen", "read_image", "capture_screen_ocr",
+            "fetch_webpage", "create_skill", "archive_automation_rule", "update_quiet_hours"
+        )
+        val allDefs = dummyNames.map {
+            OpenAiToolDefDto(function = OpenAiFunctionDefDto(name = it, description = "desc", parameters = JsonObject(emptyMap())))
+        }
+
+        val casualLite = ToolRegistry.selectToolsForContext(
+            allTools = allDefs,
+            queryText = "晚安今天好累",
+            hasImagesInConversation = false,
+            hasGuiHistory = false,
+            isLiteMode = true,
+            isAutonomous = false
+        ).map { it.function.name }
+        assertTrue("get_device_status" in casualLite)
+        assertFalse("click_node" in casualLite)
+        assertFalse("read_image" in casualLite)
+
+        val guiTools = ToolRegistry.selectToolsForContext(
+            allTools = allDefs,
+            queryText = "帮我打开微信查看消息",
+            hasImagesInConversation = false,
+            hasGuiHistory = false,
+            isLiteMode = false,
+            isAutonomous = false
+        ).map { it.function.name }
+        assertTrue("open_app" in guiTools)
+        assertTrue("click_node" in guiTools)
+
+        val cfg = ApiConfig(dailyBudgetCny = 2.0, autoLiteModeOnBudget = true, forceLiteMode = false)
+        assertFalse(AgentEngine.isLiteModeActive(cfg, 1.5))
+        assertTrue(AgentEngine.isLiteModeActive(cfg, 2.2))
+        assertTrue(AgentEngine.isLiteModeActive(cfg.copy(forceLiteMode = true), 0.1))
+
+        val messages = (1..5).map { i ->
+            ChatMessage(id = "m$i", role = if (i % 2 == 1) "user" else "assistant", content = "第${i}轮" + "x".repeat(250))
+        }
+        val liteHistory = AgentEngine.compactHistoryMessages(
+            recent = messages,
+            currentUserMsgId = "m5",
+            visionAugmentations = "",
+            currentFiles = emptyList(),
+            currentImages = emptyList(),
+            primarySupportsVision = false,
+            isLiteMode = true
+        )
+        // Older 3 turns collapsed into 1 rolling summary + 2 latest turns = 3 DTOs
+        assertEquals(3, liteHistory.size)
+        assertTrue(liteHistory.first().content!!.startsWith("[较早对话摘要]"))
+    }
+
+    @Test
+    fun skillRepository_backfillsImageSkillAndExtractsCityFromProfile() {
+        val tempDir = File.createTempFile("skill_backfill_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val skillsFile = File(tempDir, "custom_skills.json")
+        val legacySkills = """
+            [
+              {
+                "id": "skill_weather_wttr",
+                "name": "城市实时天气速查",
+                "description": "查天气",
+                "type": "HTTP_TEMPLATE",
+                "parametersSchema": "city (旧描述)",
+                "content": "https://wttr.in/{{city}}?format=3&lang=zh",
+                "version": 1
+              },
+              {
+                "id": "skill_tactful_reply",
+                "name": "高情商回复润色",
+                "description": "润色",
+                "type": "PROMPT_TOOL",
+                "content": "润色 {{draft}}",
+                "version": 1
+              }
+            ]
+        """.trimIndent()
+        skillsFile.writeText(legacySkills)
+
+        val repo = SkillRepository(skillsFile)
+        assertEquals(3, repo.skills.value.size)
+        assertNotNull(repo.findByNameOrId("skill_image_extract"))
+        assertTrue(repo.findByNameOrId("skill_weather_wttr")!!.parametersSchema.contains("常驻城市"))
+        assertTrue(File(tempDir, "skills_builtin_ver.txt").readText().trim() == "2")
+
+        // If user intentionally deletes the image skill later, next launch respects deletion
+        assertTrue(repo.deleteSkill("skill_image_extract"))
+        val reloaded = SkillRepository(skillsFile)
+        assertEquals(2, reloaded.skills.value.size)
+        assertNull(reloaded.findByNameOrId("skill_image_extract"))
+
+        // City extraction helper
+        assertNull(ToolRegistry.extractCityFromFrequentPlaces("待观察"))
+        assertNull(ToolRegistry.extractCityFromFrequentPlaces("暂无"))
+        assertEquals("上海", ToolRegistry.extractCityFromFrequentPlaces("上海, 家里"))
+        assertEquals("杭州", ToolRegistry.extractCityFromFrequentPlaces("常驻杭州"))
     }
 }

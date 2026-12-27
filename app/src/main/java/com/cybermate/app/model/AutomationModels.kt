@@ -24,6 +24,7 @@ data class AutomationRule(
     val actionPrompt: String,
     val enabled: Boolean = true,
     val archived: Boolean = false,
+    val disabledReason: String = "",
     val maxRuns: Int = 0, // 0 = 不限制次数
     val stopOnSuccess: Boolean = false,
     val runCount: Int = 0,

@@ -90,6 +90,9 @@ class CyberMateApp : Application() {
 
         val snap = deviceHelper.getSnapshot()
         petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
+        automationRepository.onRulesChanged = { currentRules ->
+            memoryRepository.reconcileWithActiveRules(currentRules)
+        }
         val expiredIds = scheduler.rescheduleAllEnabled(automationRepository.rules.value)
         expiredIds.forEach { expiredId ->
             val ruleName = automationRepository.getRule(expiredId)?.name.orEmpty()

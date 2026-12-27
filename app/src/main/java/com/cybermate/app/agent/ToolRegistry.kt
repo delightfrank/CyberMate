@@ -80,12 +80,12 @@ class ToolRegistry(
     fun getToolDefinitions(): List<OpenAiToolDefDto> = listOf(
         toolDef(
             name = "get_device_status",
-            description = "读取手机当前真实状态：电量百分比、是否充电、Wi-Fi连接状态、媒体音量、当前时间以及赛博搭子状态。",
+            description = "读取手机电量、充电、Wi-Fi、音量、勿扰、亮度、系统下一闹钟与搭子状态。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "fetch_webpage",
-            description = "抓取指定 URL 网页的可读正文内容（适合查新闻、RSS、文章、天气网页等）。",
+            description = "抓取指定 HTTP/HTTPS 网页可读正文。",
             properties = buildJsonObject {
                 putJsonObject("url") {
                     put("type", "string")
@@ -96,17 +96,17 @@ class ToolRegistry(
         ),
         toolDef(
             name = "http_request",
-            description = "发送通用 HTTP GET/POST 请求，可用于调用外部 API 或 Webhook。",
+            description = "发送 HTTP GET/POST 请求。",
             properties = buildJsonObject {
                 putJsonObject("url") { put("type", "string"); put("description", "请求地址") }
                 putJsonObject("method") { put("type", "string"); put("description", "GET 或 POST，默认 GET") }
-                putJsonObject("body") { put("type", "string"); put("description", "POST 时的 JSON 字符串请求体，可选") }
+                putJsonObject("body") { put("type", "string"); put("description", "POST 的 JSON 请求体，可选") }
             },
             required = listOf("url")
         ),
         toolDef(
             name = "save_memory",
-            description = "将用户的重要事实、偏好、待办或事件写入长期记忆；若是有时效的事件(EVENT)，可传入 expires_at 使其到期后自动休眠。",
+            description = "写入长期记忆（自动去重合并）；有时效事件(EVENT)传 expires_at 或 related_rule_id。",
             properties = buildJsonObject {
                 putJsonObject("content") { put("type", "string"); put("description", "要记住的具体内容") }
                 putJsonObject("category") { put("type", "string"); put("description", "FACT, PREFERENCE, EVENT, NOTE 之一") }
@@ -117,8 +117,13 @@ class ToolRegistry(
             required = listOf("content")
         ),
         toolDef(
+            name = "deduplicate_memories",
+            description = "扫描当前全部长期记忆并自动合并语义高度重复的条目，保留最完整表述并精简上下文占用。",
+            properties = buildJsonObject {}
+        ),
+        toolDef(
             name = "update_user_profile",
-            description = "更新动态用户画像字段并记录变更审计日志。",
+            description = "更新用户画像字段并写审计日志。",
             properties = buildJsonObject {
                 putJsonObject("field") {
                     put("type", "string")
@@ -131,12 +136,12 @@ class ToolRegistry(
         ),
         toolDef(
             name = "list_memories_and_profile",
-            description = "查看当前完整的用户画像清单、画像变更审计日志与全部长期记忆条目（含 ID、时间与依据）。",
+            description = "查看完整用户画像、变更审计日志与全部长期记忆条目。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "delete_memory",
-            description = "按 ID 或关键词删除长期记忆（当用户要求忘掉或删除某条记忆时调用）。",
+            description = "按 ID 或关键词删除长期记忆。",
             properties = buildJsonObject {
                 putJsonObject("id_or_keyword") { put("type", "string"); put("description", "要删除的记忆 id 或关键词") }
             },
@@ -144,7 +149,7 @@ class ToolRegistry(
         ),
         toolDef(
             name = "clear_profile_field",
-            description = "将指定的用户画像字段重置为初始默认状态并写入审计日志。",
+            description = "重置指定用户画像字段为默认值。",
             properties = buildJsonObject {
                 putJsonObject("field") {
                     put("type", "string")
@@ -156,7 +161,7 @@ class ToolRegistry(
         ),
         toolDef(
             name = "open_app",
-            description = "按名称打开手机上已安装的应用（例如 微信、B站、网易云音乐、支付宝、设置 等）。",
+            description = "按名称启动已安装应用。",
             properties = buildJsonObject {
                 putJsonObject("app_name") { put("type", "string"); put("description", "应用名称") }
             },
@@ -164,7 +169,7 @@ class ToolRegistry(
         ),
         toolDef(
             name = "set_media_volume",
-            description = "调节手机媒体音量百分比（0 到 100）。",
+            description = "调节媒体音量百分比 (0-100)。",
             properties = buildJsonObject {
                 putJsonObject("percent") { put("type", "integer"); put("description", "0 到 100 的整数") }
             },
@@ -172,87 +177,87 @@ class ToolRegistry(
         ),
         toolDef(
             name = "send_notification",
-            description = "向手机通知栏发送提醒通知，并返回真实投递回执（受安静免打扰时段与系统权限控制）。",
+            description = "发送通知并返回投递回执（受安静时段与权限控制）。",
             properties = buildJsonObject {
                 putJsonObject("title") { put("type", "string"); put("description", "通知标题") }
                 putJsonObject("body") { put("type", "string"); put("description", "通知正文") }
-                putJsonObject("bypass_quiet_hours") { put("type", "boolean"); put("description", "仅极紧急告警传 true 绕过安静时段，常规提醒传 false") }
+                putJsonObject("bypass_quiet_hours") { put("type", "boolean"); put("description", "仅紧急告警传 true") }
             },
             required = listOf("title", "body")
         ),
         toolDef(
             name = "create_automation_rule",
-            description = "创建自动化规则并启用调度。ONE_SHOT_TIME 必须传精确 yyyy-MM-dd HH:mm 或 +Nm（禁止直接传“明天/8号”等歧义词），支持终止条件、失败重试与冲突检测。",
+            description = "创建自动化规则；ONE_SHOT_TIME 传精确 yyyy-MM-dd HH:mm 或 +Nm。",
             properties = buildJsonObject {
                 putJsonObject("name") { put("type", "string"); put("description", "规则名称") }
                 putJsonObject("trigger_type") {
                     put("type", "string")
-                    put("description", "ONE_SHOT_TIME(一次性定时), DAILY_TIME(每日定时), INTERVAL_HOURS(每隔N小时), BATTERY_LOW(低电量), CHARGING_CONNECTED(插电充电), NOTIFICATION_RECEIVED(收到指定通知), MANUAL(手动)")
+                    put("description", "ONE_SHOT_TIME, DAILY_TIME, INTERVAL_HOURS, BATTERY_LOW, CHARGING_CONNECTED, NOTIFICATION_RECEIVED, MANUAL")
                 }
                 putJsonObject("trigger_value") {
                     put("type", "string")
-                    put("description", "ONE_SHOT_TIME填yyyy-MM-dd HH:mm或+30m/+2h；DAILY_TIME填HH:mm；INTERVAL_HOURS填小时数；NOTIFICATION_RECEIVED填关键词")
+                    put("description", "yyyy-MM-dd HH:mm / +30m / HH:mm / 小时数 / 关键词")
                 }
                 putJsonObject("action_prompt") {
                     put("type", "string")
-                    put("description", "触发时让 Agent 自动执行的指令")
+                    put("description", "触发后自动执行的指令")
                 }
-                putJsonObject("max_runs") { put("type", "integer"); put("description", "可选：最多执行次数，0表示不限") }
-                putJsonObject("stop_on_success") { put("type", "boolean"); put("description", "可选：成功一次即停用") }
-                putJsonObject("max_retries") { put("type", "integer"); put("description", "可选：失败后延迟重试次数，默认 2") }
-                putJsonObject("retry_delay_minutes") { put("type", "integer"); put("description", "可选：重试延迟分钟数，默认 5") }
-                putJsonObject("allow_duplicate") { put("type", "boolean"); put("description", "可选：存在重叠规则时确认仍保留并新建") }
+                putJsonObject("max_runs") { put("type", "integer"); put("description", "最多次数，0不限") }
+                putJsonObject("stop_on_success") { put("type", "boolean"); put("description", "成功一次即停") }
+                putJsonObject("max_retries") { put("type", "integer"); put("description", "失败重试次数，默认 2") }
+                putJsonObject("retry_delay_minutes") { put("type", "integer"); put("description", "重试延迟分钟数，默认 5") }
+                putJsonObject("allow_duplicate") { put("type", "boolean"); put("description", "允许重叠保留") }
             },
             required = listOf("name", "trigger_type", "action_prompt")
         ),
         toolDef(
             name = "check_automation_health",
-            description = "一键诊断定时推送与闹钟全链路健康状态（通知权限、精确闹钟、后台防杀、网络、API 配置）。",
+            description = "诊断通知、精准闹钟、后台防杀、网络与 API 配置状态。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "list_automation_rules",
-            description = "查看当前生效与停用的自动化规则（默认隐藏已归档历史规则，可传 include_archived=true 查看全部）。",
+            description = "查看自动化规则（可选 include_archived=true 含归档）。",
             properties = buildJsonObject {
-                putJsonObject("include_archived") { put("type", "boolean"); put("description", "可选：是否包含已归档历史规则，默认 false") }
+                putJsonObject("include_archived") { put("type", "boolean"); put("description", "是否含归档，默认 false") }
             }
         ),
         toolDef(
             name = "archive_automation_rule",
-            description = "归档已停用规则以保持清单整洁（传入规则 ID/名称，或传 'all_disabled' 一键归档全部已停用规则）。",
+            description = "归档或恢复停用规则（可传 'all_disabled' 一键归档全部停用规则）。",
             properties = buildJsonObject {
                 putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "规则 ID/名称，或 'all_disabled'") }
-                putJsonObject("archived") { put("type", "boolean"); put("description", "true 归档(默认) / false 恢复") }
+                putJsonObject("archived") { put("type", "boolean"); put("description", "true 归档 / false 恢复") }
             },
             required = listOf("rule_id_or_name")
         ),
         toolDef(
             name = "update_quiet_hours",
-            description = "调整安静免打扰时段与熬夜亮屏例外设置（例如将 23-07 改为 01-08，或开启亮屏时不静默）。",
+            description = "调整安静免打扰时段与熬夜亮屏例外。",
             properties = buildJsonObject {
                 putJsonObject("enabled") { put("type", "boolean"); put("description", "是否开启安静免打扰") }
                 putJsonObject("start_hour") { put("type", "integer"); put("description", "开始小时 0-23") }
                 putJsonObject("end_hour") { put("type", "integer"); put("description", "结束小时 0-23") }
-                putJsonObject("bypass_when_screen_on") { put("type", "boolean"); put("description", "熬夜亮屏使用手机时是否例外放行通知") }
+                putJsonObject("bypass_when_screen_on") { put("type", "boolean"); put("description", "亮屏时是否例外放行") }
             }
         ),
         toolDef(
             name = "update_automation_rule",
-            description = "修改已有自动化规则的开关状态、触发类型/时间、指令、次数上限或成功即止条件，并同步刷新调度。",
+            description = "修改已有自动化规则开关、时间、指令或次数限制。",
             properties = buildJsonObject {
                 putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "规则 ID 或名称") }
-                putJsonObject("enabled") { put("type", "boolean"); put("description", "可选：true 启用 / false 停用") }
-                putJsonObject("trigger_type") { put("type", "string"); put("description", "可选：新触发类型") }
-                putJsonObject("trigger_value") { put("type", "string"); put("description", "可选：新触发值") }
-                putJsonObject("action_prompt") { put("type", "string"); put("description", "可选：新执行指令") }
-                putJsonObject("max_runs") { put("type", "integer"); put("description", "可选：新最大执行次数") }
-                putJsonObject("stop_on_success") { put("type", "boolean"); put("description", "可选：是否成功一次即停") }
+                putJsonObject("enabled") { put("type", "boolean"); put("description", "true 启用 / false 停用") }
+                putJsonObject("trigger_type") { put("type", "string"); put("description", "新触发类型") }
+                putJsonObject("trigger_value") { put("type", "string"); put("description", "新触发值") }
+                putJsonObject("action_prompt") { put("type", "string"); put("description", "新执行指令") }
+                putJsonObject("max_runs") { put("type", "integer"); put("description", "新最大执行次数") }
+                putJsonObject("stop_on_success") { put("type", "boolean"); put("description", "是否成功一次即停") }
             },
             required = listOf("rule_id_or_name")
         ),
         toolDef(
             name = "delete_automation_rule",
-            description = "按名称或 ID 删除自动化规则，并立即取消对应的系统闹钟与后台调度。",
+            description = "删除规则并取消闹钟及级联清理关联记忆。",
             properties = buildJsonObject {
                 putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "规则 ID 或名称") }
             },
@@ -260,46 +265,46 @@ class ToolRegistry(
         ),
         toolDef(
             name = "get_automation_logs",
-            description = "查询定时或后台自动化规则的真实执行历史与回执记录。",
+            description = "查询规则历史执行与停用日志。",
             properties = buildJsonObject {
-                putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "可选：按规则名或 ID 过滤") }
+                putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "可选：按规则过滤") }
                 putJsonObject("limit") { put("type", "integer"); put("description", "返回条数，默认 15") }
             }
         ),
         toolDef(
             name = "schedule_delayed_retry",
-            description = "当任务需要“稍后再试一次”或延后执行时，创建一个 N 分钟后触发的一次性延迟重试任务。",
+            description = "创建 N 分钟后触发的一次性延迟重试任务。",
             properties = buildJsonObject {
                 putJsonObject("task_name") { put("type", "string"); put("description", "任务名称") }
-                putJsonObject("delay_minutes") { put("type", "integer"); put("description", "延迟分钟数（1~1440）") }
-                putJsonObject("action_prompt") { put("type", "string"); put("description", "到期后执行的完整指令") }
+                putJsonObject("delay_minutes") { put("type", "integer"); put("description", "延迟分钟数 1~1440") }
+                putJsonObject("action_prompt") { put("type", "string"); put("description", "到期后执行指令") }
             },
             required = listOf("task_name", "delay_minutes", "action_prompt")
         ),
         toolDef(
             name = "read_screen",
-            description = "读取当前屏幕控件树，返回带 #id 编号的控件列表、resourceId 与坐标（执行操作后系统通常已自动回传最新屏幕，仅在需要手动刷新时调用）。",
+            description = "读取当前屏幕控件树与 #id 坐标。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "click_node",
-            description = "【推荐首选】按屏幕返回的 #id 编号精准点击控件（受高危安全护栏保护），执行后会自动等待并返回最新屏幕状态。",
+            description = "按 #id 点击控件并自动回传新屏幕（受安全确认保护）。",
             properties = buildJsonObject {
-                putJsonObject("node_id") { put("type", "integer"); put("description", "控件编号 #id（如 5）") }
+                putJsonObject("node_id") { put("type", "integer"); put("description", "控件编号 #id") }
             },
             required = listOf("node_id")
         ),
         toolDef(
             name = "click_text",
-            description = "按文字或描述模糊查找并点击屏幕控件（受支付/删除等安全护栏保护），若无文字请改用 click_node。",
+            description = "按文字模糊查找并点击控件（受安全确认保护）。",
             properties = buildJsonObject {
-                putJsonObject("text") { put("type", "string"); put("description", "要点击的控件文字或描述") }
+                putJsonObject("text") { put("type", "string"); put("description", "控件文字或描述") }
             },
             required = listOf("text")
         ),
         toolDef(
             name = "tap_screen",
-            description = "点击屏幕上指定坐标 (x, y)，适合纯坐标点选。",
+            description = "点击屏幕坐标 (x, y)。",
             properties = buildJsonObject {
                 putJsonObject("x") { put("type", "integer"); put("description", "屏幕 X 坐标") }
                 putJsonObject("y") { put("type", "integer"); put("description", "屏幕 Y 坐标") }
@@ -308,52 +313,52 @@ class ToolRegistry(
         ),
         toolDef(
             name = "input_text",
-            description = "向屏幕输入框填入文字，可指定目标输入框 #id，并默认自动触发搜索/提交。",
+            description = "向屏幕输入框填入文字并默认自动提交。",
             properties = buildJsonObject {
-                putJsonObject("text") { put("type", "string"); put("description", "要输入的文本内容") }
-                putJsonObject("node_id") { put("type", "integer"); put("description", "可选，目标输入框编号 #id") }
-                putJsonObject("submit") { put("type", "boolean"); put("description", "输入后是否自动回车搜索/提交，默认 true") }
+                putJsonObject("text") { put("type", "string"); put("description", "文本内容") }
+                putJsonObject("node_id") { put("type", "integer"); put("description", "可选输入框 #id") }
+                putJsonObject("submit") { put("type", "boolean"); put("description", "是否自动回车提交，默认 true") }
             },
             required = listOf("text")
         ),
         toolDef(
             name = "swipe_screen",
-            description = "在当前屏幕上下左右滑动（常用于浏览列表或翻页）。",
+            description = "向 up/down/left/right 滑动屏幕。",
             properties = buildJsonObject {
-                putJsonObject("direction") { put("type", "string"); put("description", "up, down, left, right 之一") }
+                putJsonObject("direction") { put("type", "string"); put("description", "up, down, left, right") }
             },
             required = listOf("direction")
         ),
         toolDef(
             name = "global_action",
-            description = "执行系统级全局导航操作：back(返回), home(回桌面), recents(最近任务), notifications(下拉通知栏)。",
+            description = "执行系统返回/桌面/最近任务/通知栏操作。",
             properties = buildJsonObject {
-                putJsonObject("action") { put("type", "string"); put("description", "back, home, recents, notifications 之一") }
+                putJsonObject("action") { put("type", "string"); put("description", "back, home, recents, notifications") }
             },
             required = listOf("action")
         ),
         toolDef(
             name = "wait_seconds",
-            description = "等待页面加载指定秒数（1-5秒）并自动读取最新屏幕状态，适合开屏广告或网络加载中。",
+            description = "等待 1-5 秒并刷新屏幕状态。",
             properties = buildJsonObject {
-                putJsonObject("seconds") { put("type", "integer"); put("description", "等待秒数（1-5）") }
+                putJsonObject("seconds") { put("type", "integer"); put("description", "等待秒数 1-5") }
             }
         ),
         toolDef(
             name = "list_installed_apps",
-            description = "列出手机上已安装的应用名称与包名（当不确定应用准确名称时调用）。",
+            description = "列出已安装应用名称与包名。",
             properties = buildJsonObject {
                 putJsonObject("keyword") { put("type", "string"); put("description", "可选筛选关键词") }
             }
         ),
         toolDef(
             name = "get_clipboard",
-            description = "读取手机剪贴板中的最新文本。",
+            description = "读取剪贴板最新文本。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "set_clipboard",
-            description = "将文本复制到手机剪贴板，方便用户直接粘贴使用。",
+            description = "复制文本到剪贴板。",
             properties = buildJsonObject {
                 putJsonObject("text") { put("type", "string"); put("description", "要复制的文本") }
             },
@@ -361,103 +366,103 @@ class ToolRegistry(
         ),
         toolDef(
             name = "open_url",
-            description = "使用系统打开网页 URL 或 App 深链（如 https://... 或 snssdk1128://...）。",
+            description = "打开网页 URL 或 App 深链。",
             properties = buildJsonObject {
-                putJsonObject("url") { put("type", "string"); put("description", "要打开的链接") }
+                putJsonObject("url") { put("type", "string"); put("description", "目标链接") }
             },
             required = listOf("url")
         ),
         toolDef(
             name = "get_recent_notifications",
-            description = "查询最近捕获的系统通知（包含自动识别的快递取件码、验证码、消费账单与消息）。",
+            description = "查询最近捕获的系统通知（含取件码、验证码、账单）。",
             properties = buildJsonObject {
-                putJsonObject("keyword") { put("type", "string"); put("description", "可选过滤关键词，如 取件码、快递、微信、消费") }
+                putJsonObject("keyword") { put("type", "string"); put("description", "可选过滤关键词") }
                 putJsonObject("limit") { put("type", "integer"); put("description", "返回条数，默认 10") }
             }
         ),
         toolDef(
             name = "create_skill",
-            description = "【自我开发】创建一个可复用的新技能并持久保存到技能工坊，支持 HTTP_TEMPLATE（带 {{参数}} 的联网模板）、WORKFLOW_PLAYBOOK（手机操作剧本）或 PROMPT_TOOL（专精提示词模板）。",
+            description = "创建可复用技能保存到技能工坊。",
             properties = buildJsonObject {
-                putJsonObject("name") { put("type", "string"); put("description", "技能名称，简洁明了") }
-                putJsonObject("description") { put("type", "string"); put("description", "技能用途说明") }
-                putJsonObject("type") { put("type", "string"); put("description", "HTTP_TEMPLATE, WORKFLOW_PLAYBOOK, PROMPT_TOOL 之一") }
-                putJsonObject("parameters_schema") { put("type", "string"); put("description", "参数说明，如 city (城市名), keyword (关键词)") }
-                putJsonObject("trigger_keywords") { put("type", "string"); put("description", "可选：逗号分隔的触发推荐关键词，如 天气,温度,穿搭") }
-                putJsonObject("content") { put("type", "string"); put("description", "技能模板正文（可用 {{参数名}} 占位；HTTP_TEMPLATE 可写 URL 或 'POST https://...\\nBODY:{...}'）") }
-                putJsonObject("sample_params_json") { put("type", "string"); put("description", "可选验证样例参数 JSON，如 {\"city\":\"北京\"}") }
-                putJsonObject("expected_keyword") { put("type", "string"); put("description", "可选验证预期返回关键词，供 verify_skill 校验") }
+                putJsonObject("name") { put("type", "string"); put("description", "技能名称") }
+                putJsonObject("description") { put("type", "string"); put("description", "用途说明") }
+                putJsonObject("type") { put("type", "string"); put("description", "HTTP_TEMPLATE, WORKFLOW_PLAYBOOK, PROMPT_TOOL") }
+                putJsonObject("parameters_schema") { put("type", "string"); put("description", "参数说明") }
+                putJsonObject("trigger_keywords") { put("type", "string"); put("description", "可选推荐关键词") }
+                putJsonObject("content") { put("type", "string"); put("description", "模板正文（支持 {{参数名}}）") }
+                putJsonObject("sample_params_json") { put("type", "string"); put("description", "可选验证样例 JSON") }
+                putJsonObject("expected_keyword") { put("type", "string"); put("description", "可选验证预期关键词") }
             },
             required = listOf("name", "description", "type", "content")
         ),
         toolDef(
             name = "update_skill",
-            description = "【自我迭代】按名称或 ID 升级已有技能的定义、参数或模板内容，版本号会自动递增。",
+            description = "升级已有技能定义或模板，版本号自动递增。",
             properties = buildJsonObject {
-                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "已有技能的 id 或名称") }
-                putJsonObject("name") { put("type", "string"); put("description", "新名称，不改可留空") }
-                putJsonObject("description") { put("type", "string"); put("description", "新描述，不改可留空") }
-                putJsonObject("parameters_schema") { put("type", "string"); put("description", "新参数说明，不改可留空") }
-                putJsonObject("content") { put("type", "string"); put("description", "新的模板或剧本正文") }
+                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能 id 或名称") }
+                putJsonObject("name") { put("type", "string"); put("description", "新名称，可选") }
+                putJsonObject("description") { put("type", "string"); put("description", "新描述，可选") }
+                putJsonObject("parameters_schema") { put("type", "string"); put("description", "新参数说明，可选") }
+                putJsonObject("content") { put("type", "string"); put("description", "新的模板正文") }
             },
             required = listOf("skill_id_or_name", "content")
         ),
         toolDef(
             name = "list_skills",
-            description = "查看「技能工坊」里当前所有已沉淀的自定义技能列表、参数与运行次数。",
+            description = "查看技能工坊全部技能、验证状态与运行次数。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "run_skill",
-            description = "调用执行「技能工坊」中指定的自定义技能（支持传参替换 {{占位符}}）。",
+            description = "执行指定技能；天气技能留空 city 时自动读取画像常驻城市。",
             properties = buildJsonObject {
-                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能的 id 或名称") }
-                putJsonObject("params_json") { put("type", "string"); put("description", "JSON 对象字符串形式的参数，如 {\"city\":\"Beijing\"}") }
+                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能 id 或名称") }
+                putJsonObject("params_json") { put("type", "string"); put("description", "参数 JSON，如 {\"city\":\"北京\"}") }
             },
             required = listOf("skill_id_or_name")
         ),
         toolDef(
             name = "learn_experience",
-            description = "【自我进化】将执行中发现的 App 避坑规律、高效操作技巧或用户偏好写入自我进化经验库，后续任务会自动优先遵守。",
+            description = "将避坑规律、技巧或偏好写入自我进化经验库。",
             properties = buildJsonObject {
-                putJsonObject("category") { put("type", "string"); put("description", "ACTION_TIP(操控技巧), STYLE_PREF(交互偏好), PITFALL(避坑指南) 之一") }
-                putJsonObject("content") { put("type", "string"); put("description", "精炼可执行的经验条目") }
+                putJsonObject("category") { put("type", "string"); put("description", "ACTION_TIP, STYLE_PREF, PITFALL") }
+                putJsonObject("content") { put("type", "string"); put("description", "精炼经验条目") }
             },
             required = listOf("category", "content")
         ),
         toolDef(
             name = "create_plan",
-            description = "【持久化任务计划】为多步骤复杂目标建立可追踪、支持断点续做的步骤清单。",
+            description = "为多步复杂任务创建持久化步骤计划。",
             properties = buildJsonObject {
-                putJsonObject("goal") { put("type", "string"); put("description", "总体目标描述") }
-                putJsonObject("steps") { put("type", "string"); put("description", "步骤列表（可用换行分隔或 JSON 数组字符串）") }
+                putJsonObject("goal") { put("type", "string"); put("description", "总体目标") }
+                putJsonObject("steps") { put("type", "string"); put("description", "步骤列表") }
             },
             required = listOf("goal", "steps")
         ),
         toolDef(
             name = "update_plan_step",
-            description = "更新持久化任务计划中某一步的状态（PENDING/IN_PROGRESS/DONE/FAILED/SKIPPED）并写入客观证据回执。",
+            description = "更新任务计划步骤状态与客观回执。",
             properties = buildJsonObject {
-                putJsonObject("plan_id") { put("type", "string"); put("description", "可选：计划 id，默认更新当前 ACTIVE 计划") }
+                putJsonObject("plan_id") { put("type", "string"); put("description", "可选计划 id") }
                 putJsonObject("step_index") { put("type", "integer"); put("description", "从 1 开始的步骤序号") }
-                putJsonObject("status") { put("type", "string"); put("description", "PENDING, IN_PROGRESS, DONE, FAILED, SKIPPED 之一") }
-                putJsonObject("evidence") { put("type", "string"); put("description", "该步骤完成的客观证据或回执摘要") }
+                putJsonObject("status") { put("type", "string"); put("description", "PENDING, IN_PROGRESS, DONE, FAILED, SKIPPED") }
+                putJsonObject("evidence") { put("type", "string"); put("description", "客观证据或回执") }
             },
             required = listOf("step_index", "status")
         ),
         toolDef(
             name = "list_plans",
-            description = "查看当前已持久化的多步任务计划及其进度与客观回执。",
+            description = "查看当前持久化多步任务计划与回执。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "get_usage_stats",
-            description = "查看本地记录的今日与累计 API Token 用量、请求次数及估算人民币成本。",
+            description = "查看今日与累计 Token 用量及估算费用。",
             properties = buildJsonObject {}
         ),
         toolDef(
             name = "verify_skill",
-            description = "运行自定义技能的验证用例，检查输出是否符合预期关键词，并记录技能验证通过/失败状态。",
+            description = "运行技能验证用例并记录通过/失败状态。",
             properties = buildJsonObject {
                 putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能 ID 或名称") }
             },
@@ -465,21 +470,36 @@ class ToolRegistry(
         ),
         toolDef(
             name = "read_image",
-            description = "【聊天图片识图 & OCR】读取用户在对话中通过相册或拍照发送的图片（默认读取最新一张，也可传入文件名或路径），运行本地离线中文 OCR + 二维码识别；若已配置视觉模型或支持多模态的主模型，还会结合视觉模型理解图片画面、图标与报错详情。无需无障碍权限即可使用。",
+            description = "读取聊天图片并执行离线中文 OCR/二维码及视觉解析（无需无障碍）。",
             properties = buildJsonObject {
-                putJsonObject("image_path") { put("type", "string"); put("description", "可选：'latest'（默认，读取最新一张聊天图片）、图片文件名关键词，或附件本地路径") }
-                putJsonObject("question") { put("type", "string"); put("description", "可选：希望重点识别或分析的问题") }
-                putJsonObject("use_vision_model") { put("type", "boolean"); put("description", "可选：有视觉模型时是否同步发往视觉模型分析画面，默认 true") }
+                putJsonObject("image_path") { put("type", "string"); put("description", "可选：'latest'(默认)、文件名或路径") }
+                putJsonObject("question") { put("type", "string"); put("description", "可选：重点分析的问题") }
+                putJsonObject("use_vision_model") { put("type", "boolean"); put("description", "可选：是否调用视觉模型，默认 true") }
             }
         ),
         toolDef(
             name = "capture_screen_ocr",
-            description = "【视觉识图通道】对当前手机屏幕实时截屏（Android 11+ 无障碍直截），并运行本地离线中文 OCR + 二维码识别；若已配置视觉模型或支持多模态的主模型，还会结合多模态理解画面、报错截图或图标。",
+            description = "实时截屏并离线 OCR/二维码识别（需无障碍权限）。",
             properties = buildJsonObject {
-                putJsonObject("question") { put("type", "string"); put("description", "可选：希望重点识别或回答的问题（如：提取取件码、读取报错提示、找到发送按钮坐标）") }
-                putJsonObject("use_vision_model") { put("type", "boolean"); put("description", "可选：有视觉模型时是否同步发往视觉模型分析画面，默认 true") }
+                putJsonObject("question") { put("type", "string"); put("description", "可选：希望重点识别或回答的问题") }
+                putJsonObject("use_vision_model") { put("type", "boolean"); put("description", "可选：是否调用视觉模型，默认 true") }
             }
         )
+    )
+
+    fun getToolDefinitionsForContext(
+        queryText: String,
+        hasImagesInConversation: Boolean,
+        hasGuiHistory: Boolean,
+        isLiteMode: Boolean,
+        isAutonomous: Boolean
+    ): List<OpenAiToolDefDto> = selectToolsForContext(
+        allTools = getToolDefinitions(),
+        queryText = queryText,
+        hasImagesInConversation = hasImagesInConversation,
+        hasGuiHistory = hasGuiHistory,
+        isLiteMode = isLiteMode,
+        isAutonomous = isAutonomous
     )
 
     suspend fun execute(
@@ -537,6 +557,15 @@ class ToolRegistry(
                 }
             }
             "list_memories_and_profile" -> memoryRepository.formatAuditSnapshot()
+            "deduplicate_memories" -> {
+                val merged = memoryRepository.deduplicateAndMergeMemories()
+                val remaining = memoryRepository.memories.value.count { !it.isExpired() }
+                if (merged > 0) {
+                    "已完成记忆去重合并：共合并清理 $merged 条重复条目，当前保留 $remaining 条生效记忆。"
+                } else {
+                    "当前 $remaining 条生效记忆中没有发现高度重复的条目。"
+                }
+            }
             "delete_memory" -> {
                 val q = args.str("id_or_keyword")
                 val removed = memoryRepository.deleteMemoryByIdOrKeyword(q)
@@ -652,11 +681,13 @@ class ToolRegistry(
                         val lim = if (r.maxRuns > 0) "/上限${r.maxRuns}" else ""
                         val stopTag = if (r.stopOnSuccess) " | 成功即停" else ""
                         val archTag = if (r.archived) " | 已归档" else ""
+                        val reasonTag = if (!r.enabled && r.disabledReason.isNotBlank()) " | 停用原因: ${r.disabledReason}" else ""
+                        val resultTag = if (!r.lastResult.isNullOrBlank()) " | 回执: ${r.lastResult.take(40)}" else ""
                         val nextLabel = if (r.enabled && !r.archived) {
                             val l = AutomationScheduler.formatNextTriggerLabel(r.triggerType, r.triggerValue)
                             if (l.isNotBlank()) " | $l" else ""
                         } else ""
-                        "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}$archTag] (${r.triggerType.label} ${r.triggerValue}$nextLabel, 已运行${r.runCount}次$lim$stopTag)"
+                        "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}$archTag] (${r.triggerType.label} ${r.triggerValue}$nextLabel, 已运行${r.runCount}次$lim$stopTag$reasonTag$resultTag)"
                     }
                     if (!includeArchived && archivedCount > 0) {
                         "$body\n（另有 $archivedCount 条已归档历史规则未展示）"
@@ -731,6 +762,8 @@ class ToolRegistry(
                         val updated = automationRepository.updateRule(existing.id) {
                             it.copy(
                                 enabled = nextEnabled,
+                                disabledReason = if (!nextEnabled) "对话指令停用" else "",
+                                consecutiveFailures = if (nextEnabled) 0 else it.consecutiveFailures,
                                 triggerType = nextType,
                                 triggerValue = nextVal,
                                 scheduledTriggerAt = if (nextType == TriggerType.ONE_SHOT_TIME) parsedOneShot?.triggerAtMillis else null,
@@ -1111,6 +1144,114 @@ class ToolRegistry(
             "open_app", "open_url", "click_node", "click_text",
             "tap_screen", "input_text", "swipe_screen", "global_action", "wait_seconds"
         )
+
+        private val CORE_TOOL_NAMES = setOf(
+            "get_device_status", "save_memory", "update_user_profile", "delete_memory",
+            "list_memories_and_profile", "send_notification", "create_automation_rule",
+            "list_automation_rules", "run_skill", "list_skills", "get_usage_stats"
+        )
+
+        private val AUDIT_KEYWORDS = listOf("检查", "排查", "盘点", "状态", "自检", "诊断", "清单", "全部", "问题", "反馈")
+        private val AUTOMATION_KEYWORDS = listOf("定时", "闹钟", "叫醒", "规则", "提醒", "归档", "免打扰", "安静", "熬夜", "重试", "日志", "停用", "删")
+        val GUI_INTENT_KEYWORDS = listOf("打开", "点", "搜", "滑", "返回", "屏幕", "应用", "app", "微信", "b站", "网易云", "抖音", "淘宝", "小红书", "高德", "设置", "网址", "链接")
+        private val VISION_KEYWORDS = listOf("图", "照", "相册", "截屏", "截图", "ocr", "二维码", "验证码", "取件码", "发票", "报错", "看下", "识图")
+        private val WEB_DEVICE_KEYWORDS = listOf("网页", "新闻", "早报", "抓取", "api", "http", "天气", "通知", "快递", "账单", "剪贴板", "复制", "音量")
+        private val SKILL_MEM_KEYWORDS = listOf("技能", "工坊", "验证", "经验", "进化", "计划", "步骤", "合并", "去重", "清空", "重置", "画像")
+
+        fun selectToolsForContext(
+            allTools: List<OpenAiToolDefDto>,
+            queryText: String,
+            hasImagesInConversation: Boolean,
+            hasGuiHistory: Boolean,
+            isLiteMode: Boolean,
+            isAutonomous: Boolean
+        ): List<OpenAiToolDefDto> {
+            val q = queryText.trim().lowercase()
+            val allowed = linkedSetOf<String>()
+            allowed.addAll(CORE_TOOL_NAMES)
+
+            if (isAutonomous) {
+                allowed.addAll(
+                    listOf(
+                        "fetch_webpage", "http_request", "get_recent_notifications",
+                        "set_media_volume", "check_automation_health", "get_automation_logs"
+                    )
+                )
+                if (GUI_INTENT_KEYWORDS.any { q.contains(it) }) {
+                    allowed.addAll(GUI_TOOL_NAMES)
+                    allowed.addAll(listOf("open_app", "list_installed_apps", "open_url"))
+                }
+            } else {
+                val matchAudit = AUDIT_KEYWORDS.any { q.contains(it) }
+                val matchAuto = AUTOMATION_KEYWORDS.any { q.contains(it) }
+                val matchGui = hasGuiHistory || GUI_INTENT_KEYWORDS.any { q.contains(it) }
+                val matchVision = hasImagesInConversation || VISION_KEYWORDS.any { q.contains(it) }
+                val matchWeb = WEB_DEVICE_KEYWORDS.any { q.contains(it) }
+                val matchSkillMem = SKILL_MEM_KEYWORDS.any { q.contains(it) }
+
+                if (matchAudit) {
+                    allowed.addAll(
+                        listOf(
+                            "update_automation_rule", "delete_automation_rule", "archive_automation_rule",
+                            "get_automation_logs", "check_automation_health", "schedule_delayed_retry",
+                            "update_quiet_hours", "deduplicate_memories", "clear_profile_field",
+                            "list_plans", "verify_skill", "get_recent_notifications"
+                        )
+                    )
+                }
+                if (matchAuto) {
+                    allowed.addAll(
+                        listOf(
+                            "update_automation_rule", "delete_automation_rule", "archive_automation_rule",
+                            "get_automation_logs", "check_automation_health", "schedule_delayed_retry",
+                            "update_quiet_hours"
+                        )
+                    )
+                }
+                if (matchGui) {
+                    allowed.addAll(GUI_TOOL_NAMES)
+                    allowed.addAll(listOf("open_app", "list_installed_apps", "open_url"))
+                }
+                if (matchVision) {
+                    allowed.addAll(listOf("read_image", "capture_screen_ocr"))
+                }
+                if (matchWeb) {
+                    allowed.addAll(
+                        listOf(
+                            "fetch_webpage", "http_request", "get_recent_notifications",
+                            "get_clipboard", "set_clipboard", "set_media_volume"
+                        )
+                    )
+                }
+                if (matchSkillMem) {
+                    allowed.addAll(
+                        listOf(
+                            "create_skill", "update_skill", "verify_skill", "learn_experience",
+                            "create_plan", "update_plan_step", "list_plans",
+                            "deduplicate_memories", "clear_profile_field"
+                        )
+                    )
+                }
+            }
+
+            return allTools.filter { it.function.name in allowed }.distinctBy { it.function.name }
+        }
+
+        fun extractCityFromFrequentPlaces(frequentPlaces: String): String? {
+            var cleaned = frequentPlaces.trim()
+            if (cleaned.isEmpty() || cleaned in setOf("待观察", "暂无", "未知", "无")) {
+                return null
+            }
+            for (prefix in listOf("常驻", "位于", "居住在", "住在", "在")) {
+                if (cleaned.startsWith(prefix)) {
+                    cleaned = cleaned.removePrefix(prefix).trim()
+                }
+            }
+            val token = cleaned.split(',', '，', '/', '·', '|', ' ', '、')
+                .map { it.trim() }
+                .firstOrNull { it.length in 2..20 }
+            return token?.takeUnless { it in setOf("待观察", "暂无", "未知", "无", "家里", "公司", "学校") }
+        }
     }
 
     private suspend fun executeCustomSkill(args: JsonObject): String {
@@ -1126,9 +1267,23 @@ class ToolRegistry(
         }
         val paramMap = paramsObj.mapValues { (_, v) ->
             (v as? JsonPrimitive)?.content ?: v.toString()
+        }.toMutableMap()
+
+        if (skill.content.contains("{{city}}") && paramMap["city"].isNullOrBlank()) {
+            val inferredCity = extractCityFromFrequentPlaces(memoryRepository.profile.value.frequentPlaces)
+            if (inferredCity != null) {
+                paramMap["city"] = inferredCity
+            } else {
+                return "执行「${skill.name}」需要城市参数，且画像「常驻环境 (frequentPlaces)」尚未填写。请告知城市名，或调用 update_user_profile(field=\"frequentPlaces\", value=\"你的城市\") 记住常驻城市后即可一键查询。"
+            }
         }
 
-        val rendered = SkillRepository.renderTemplate(skill.content, paramMap).trim()
+        val renderParams = if (skill.type == SkillType.HTTP_TEMPLATE) {
+            paramMap.mapValues { (_, v) -> java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20") }
+        } else {
+            paramMap
+        }
+        val rendered = SkillRepository.renderTemplate(skill.content, renderParams).trim()
         skillRepository.incrementRunCount(skill.id)
 
         return when (skill.type) {

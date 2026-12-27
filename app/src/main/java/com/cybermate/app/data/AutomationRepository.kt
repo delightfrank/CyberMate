@@ -37,6 +37,28 @@ class AutomationRepository(private val fileDir: File) {
 
     private val inFlightRuleIds = mutableSetOf<String>()
 
+    var onRulesChanged: ((List<AutomationRule>) -> Unit)? = null
+
+    private fun commitRules(list: List<AutomationRule>) {
+        _rules.value = list
+        persistRules(list)
+        onRulesChanged?.invoke(list)
+    }
+
+    private fun prependLog(ruleId: String, ruleName: String, success: Boolean, summary: String) {
+        val log = ExecutionLog(
+            id = UUID.randomUUID().toString(),
+            ruleId = ruleId,
+            ruleName = ruleName,
+            timestamp = System.currentTimeMillis(),
+            success = success,
+            summary = summary
+        )
+        val updatedLogs = (listOf(log) + _logs.value).take(60)
+        _logs.value = updatedLogs
+        persistLogs(updatedLogs)
+    }
+
     private fun loadRules(): List<AutomationRule> {
         if (!rulesFile.exists()) {
             val defaults = listOf(
@@ -47,7 +69,8 @@ class AutomationRepository(private val fileDir: File) {
                     triggerType = TriggerType.DAILY_TIME,
                     triggerValue = "08:30",
                     actionPrompt = "请抓取 Hacker News 或 36Kr 首页最新 3 条科技动态，用简短中文总结后调用 send_notification 发给我。",
-                    enabled = false
+                    enabled = false,
+                    disabledReason = "系统默认模板（初始未启用，按需开启）"
                 ),
                 AutomationRule(
                     id = "default_battery_care",
@@ -56,7 +79,8 @@ class AutomationRepository(private val fileDir: File) {
                     triggerType = TriggerType.BATTERY_LOW,
                     triggerValue = "15",
                     actionPrompt = "读取当前设备状态，用搭子的口吻发送一条提醒我及时充电的贴心通知。",
-                    enabled = false
+                    enabled = false,
+                    disabledReason = "系统默认模板（初始未启用，按需开启）"
                 )
             )
             persistRules(defaults)
@@ -87,8 +111,7 @@ class AutomationRepository(private val fileDir: File) {
     @Synchronized
     fun addRule(rule: AutomationRule): AutomationRule {
         val updated = listOf(rule) + _rules.value
-        _rules.value = updated
-        persistRules(updated)
+        commitRules(updated)
         return rule
     }
 
@@ -99,14 +122,23 @@ class AutomationRepository(private val fileDir: File) {
         if (idx < 0) return null
         val updatedRule = transform(current[idx])
         val updatedList = current.toMutableList().also { it[idx] = updatedRule }
-        _rules.value = updatedList
-        persistRules(updatedList)
+        commitRules(updatedList)
         return updatedRule
     }
 
     @Synchronized
-    fun toggleRule(id: String, enabled: Boolean) {
-        updateRule(id) { it.copy(enabled = enabled) }
+    fun toggleRule(id: String, enabled: Boolean, reason: String = "") {
+        val cleanReason = if (!enabled) reason.ifBlank { "手动停用" } else ""
+        val updated = updateRule(id) {
+            it.copy(
+                enabled = enabled,
+                disabledReason = cleanReason,
+                consecutiveFailures = if (enabled) 0 else it.consecutiveFailures
+            )
+        }
+        if (updated != null && !enabled) {
+            prependLog(updated.id, updated.name, true, "规则已停用：$cleanReason")
+        }
     }
 
     @Synchronized
@@ -114,8 +146,7 @@ class AutomationRepository(private val fileDir: File) {
         val current = _rules.value
         val updated = current.filterNot { it.id == id }
         if (updated.size == current.size) return false
-        _rules.value = updated
-        persistRules(updated)
+        commitRules(updated)
         return true
     }
 
@@ -193,7 +224,12 @@ class AutomationRepository(private val fileDir: File) {
                 return null
             }
             if (rule.maxRuns > 0 && rule.runCount >= rule.maxRuns) {
-                updateRule(ruleId) { it.copy(enabled = false) }
+                updateRule(ruleId) {
+                    it.copy(
+                        enabled = false,
+                        disabledReason = "已达到最大执行次数 (${rule.maxRuns}次)，自动停用"
+                    )
+                }
                 inFlightRuleIds.remove(ruleId)
                 return null
             }
@@ -218,11 +254,15 @@ class AutomationRepository(private val fileDir: File) {
 
     @Synchronized
     fun markExpiredIfPast(ruleId: String) {
-        updateRule(ruleId) {
+        val updated = updateRule(ruleId) {
             it.copy(
                 enabled = false,
+                disabledReason = "设定时间已过期，自动停用",
                 lastResult = "⏰ 设定时间已过期，未触发并自动停用"
             )
+        }
+        if (updated != null) {
+            prependLog(updated.id, updated.name, false, "⏰ 设定时间已过期，未触发并自动停用")
         }
     }
 
@@ -233,8 +273,7 @@ class AutomationRepository(private val fileDir: File) {
             if (rule.id != ruleId) rule
             else rule.copy(lastResult = "[试跑] $summary".take(120))
         }
-        _rules.value = updatedRules
-        persistRules(updatedRules)
+        commitRules(updatedRules)
 
         val log = ExecutionLog(
             id = UUID.randomUUID().toString(),
@@ -267,7 +306,8 @@ class AutomationRepository(private val fileDir: File) {
         return updateRule(id) { rule ->
             rule.copy(
                 archived = archived,
-                enabled = if (archived) false else rule.enabled
+                enabled = if (archived) false else rule.enabled,
+                disabledReason = if (archived) rule.disabledReason.ifBlank { "已归档收纳" } else rule.disabledReason
             )
         }
     }
@@ -284,8 +324,7 @@ class AutomationRepository(private val fileDir: File) {
             }
         }
         if (count > 0) {
-            _rules.value = updated
-            persistRules(updated)
+            commitRules(updated)
         }
         return count
     }
@@ -318,13 +357,13 @@ class AutomationRepository(private val fileDir: File) {
                     consecutiveFailures = if (success) 0 else rule.consecutiveFailures + 1,
                     enabled = if (shouldDisable) false else rule.enabled,
                     archived = if (hitOneShot && success) true else rule.archived,
+                    disabledReason = if (shouldDisable) termReason.orEmpty() else rule.disabledReason,
                     lastRunAt = now,
                     lastResult = summary.take(120)
                 )
             }
         }
-        _rules.value = updatedRules
-        persistRules(updatedRules)
+        commitRules(updatedRules)
 
         val finalSummary = if (termReason != null) "$summary [$termReason]" else summary
         val log = ExecutionLog(
@@ -379,13 +418,13 @@ class AutomationRepository(private val fileDir: File) {
                 rule.copy(
                     consecutiveFailures = failures,
                     enabled = if (autoDisable) false else if (shouldRetry) true else rule.enabled,
+                    disabledReason = if (autoDisable) "连续失败 $failures 次超过重试上限，自动停用" else rule.disabledReason,
                     lastRunAt = now,
                     lastResult = "❌ $statusNote：$errorSummary".take(120)
                 )
             }
         }
-        _rules.value = updatedRules
-        persistRules(updatedRules)
+        commitRules(updatedRules)
 
         val logSummary = if (outcome.shouldRetry) {
             "$errorSummary [将在 ${outcome.retryDelayMinutes} 分钟后进行第 ${outcome.attemptNumber}/${outcome.maxRetries} 次失败重试]"

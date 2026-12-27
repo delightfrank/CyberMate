@@ -60,6 +60,7 @@ fun ProfileScreen(
     onAddMemory: (String, MemoryCategory) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onPruneExpiredMemories: () -> Unit = {},
+    onDeduplicateMemories: () -> Int = { 0 },
     onClearAllMemories: () -> Unit = {},
     onExportMemories: () -> Unit = {}
 ) {
@@ -181,6 +182,14 @@ fun ProfileScreen(
                         actionNotice = "已导出 Markdown 到剪贴板"
                     }) {
                         Text("导出", fontSize = 11.sp, color = colors.cyan)
+                    }
+                    if (memories.size - expiredCount > 1) {
+                        TextButton(onClick = {
+                            val merged = onDeduplicateMemories()
+                            actionNotice = if (merged > 0) "已去重合并 $merged 条重复记忆" else "当前记忆无明显重复"
+                        }) {
+                            Text("去重合并", fontSize = 11.sp, color = colors.purple)
+                        }
                     }
                     if (memories.isNotEmpty()) {
                         TextButton(onClick = { showClearMemoriesConfirm = true }) {

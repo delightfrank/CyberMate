@@ -100,7 +100,8 @@ data class OpenAiChatRequest(
     val messages: List<OpenAiMessageDto>,
     val tools: List<OpenAiToolDefDto>? = null,
     val temperature: Double = 0.7,
-    val stream: Boolean = false
+    val stream: Boolean = false,
+    @SerialName("max_tokens") val maxTokens: Int? = null
 )
 
 @Serializable
