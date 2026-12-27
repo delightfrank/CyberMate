@@ -48,7 +48,7 @@ jobs:
           files: CyberMate-${{ github.ref_name }}.apk
           generate_release_notes: true
       - name: Sync Tag, Release & APK to Gitee
-        timeout-minutes: 3
+        timeout-minutes: 12
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
@@ -62,7 +62,7 @@ jobs:
           git push gitee "refs/tags/${TAG_NAME}" --force
 
           python3 - << 'PYEOF'
-          import json, os, urllib.request, urllib.error, subprocess, sys
+          import json, os, urllib.request, urllib.error, subprocess, sys, time
 
           token = os.environ["GITEE_TOKEN"]
           tag = os.environ["TAG_NAME"]
@@ -123,22 +123,32 @@ jobs:
           if any(isinstance(a, dict) and a.get("name") == apk_file for a in existing_assets):
               print(f"Asset {apk_file} already exists on Gitee Release, skipping upload.", flush=True)
           else:
-              print(f"Attempting to upload {apk_file} ({apk_mb:.2f} MB) to Gitee Release...", flush=True)
-              res = subprocess.run([
-                  "curl", "-A", "Mozilla/5.0", "--http1.1", "-H", "Expect:",
-                  "--connect-timeout", "15", "--max-time", "180",
-                  "-fsS", "-w", "\nHTTP %{http_code} | time=%{time_total}s\n",
-                  "-X", "POST",
-                  f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files",
-                  "-F", f"access_token={token}",
-                  "-F", f"file=@{apk_file}"
-              ], capture_output=True, text=True)
-              if res.returncode == 0:
-                  print(res.stdout.strip(), flush=True)
-                  print("Successfully attached APK to Gitee Release.", flush=True)
-              else:
+              uploaded = False
+              last_err = ""
+              for attempt in range(1, 4):
+                  print(f"Attempting to upload {apk_file} ({apk_mb:.2f} MB) to Gitee Release (attempt {attempt}/3)...", flush=True)
+                  res = subprocess.run([
+                      "curl", "-A", "Mozilla/5.0", "--http1.1", "-H", "Expect:",
+                      "--connect-timeout", "20", "--max-time", "300",
+                      "--keepalive-time", "20", "--speed-limit", "2048", "--speed-time", "45",
+                      "-fsS", "-w", "\nHTTP %{http_code} | uploaded=%{size_upload}B | speed=%{speed_upload}B/s | time=%{time_total}s\n",
+                      "-X", "POST",
+                      f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files",
+                      "-F", f"access_token={token}",
+                      "-F", f"file=@{apk_file}"
+                  ], capture_output=True, text=True)
+                  if res.returncode == 0:
+                      print(res.stdout.strip(), flush=True)
+                      print("Successfully attached APK to Gitee Release.", flush=True)
+                      uploaded = True
+                      break
+                  last_err = res.stderr.strip() or res.stdout.strip()
+                  print(f"Attempt {attempt} failed (exit {res.returncode}): {last_err}", flush=True)
+                  if attempt < 3:
+                      time.sleep(5)
+              if not uploaded:
                   print(
-                      f"::warning::Gitee 附件上传超时或受限 (exit {res.returncode}): {res.stderr.strip()}。"
+                      f"::warning::Gitee 附件上传超时或受限: {last_err}。"
                       f"Gitee Release ({tag}) 及正文备用下载链接已创建成功；如国内需直接从 Gitee 附件下载，可在本机将该 APK 补传到 Gitee Release 附件。",
                       flush=True
                   )
