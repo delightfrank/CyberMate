@@ -117,6 +117,12 @@ class MainActivity : ComponentActivity() {
                     app.emitIncomingShare(IncomingSharePayload(text = combinedText, imageUris = uris.take(4)))
                 }
             }
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data
+                if (uri != null && (intent.type?.startsWith("image/") == true || intent.type.isNullOrBlank())) {
+                    app.emitIncomingShare(IncomingSharePayload(text = combinedText, imageUris = listOf(uri)))
+                }
+            }
         }
     }
 

@@ -17,10 +17,14 @@
 }
 -keep class com.cybermate.app.model.** { *; }
 -keep class com.cybermate.app.update.** { *; }
+-keep class com.cybermate.app.data.**$$serializer { *; }
+-keep class com.cybermate.app.data.CyberMateBackupBundle { *; }
+-keep class com.cybermate.app.data.UsageStats { *; }
 
 # Android Components & WorkManager
 -keep class com.cybermate.app.automation.** { *; }
 -keep class com.cybermate.app.widget.** { *; }
+-keep class com.cybermate.app.tile.** { *; }
 -keep class com.cybermate.app.accessibility.** { *; }
 -keep class com.cybermate.app.notification.** { *; }
 -keep class * extends androidx.work.Worker { *; }
