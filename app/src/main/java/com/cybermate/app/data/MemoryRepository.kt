@@ -1,6 +1,7 @@
 package com.cybermate.app.data
 
 import android.content.Context
+import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.ProfileAuditEntry
@@ -115,6 +116,35 @@ class MemoryRepository(private val dir: File) {
     }
 
     @Synchronized
+    fun reconcileWithActiveRules(
+        rules: List<AutomationRule>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        val activeIds = rules.filter { it.enabled && !it.archived }.map { it.id }.toSet()
+        val scheduleClaims = listOf("当前已设", "已设叫醒", "已设闹钟", "已设提醒", "已设一次性")
+        var expiredCount = 0
+        val updated = _memories.value.map { item ->
+            if (item.isExpired(nowMillis)) {
+                item
+            } else {
+                val orphanRuleRef = !item.relatedRuleId.isNullOrBlank() && item.relatedRuleId !in activeIds
+                val staleScheduleClaim = activeIds.isEmpty() && scheduleClaims.any { item.content.contains(it) }
+                if (orphanRuleRef || staleScheduleClaim) {
+                    expiredCount += 1
+                    item.copy(expiresAt = nowMillis - 1000L)
+                } else {
+                    item
+                }
+            }
+        }
+        if (expiredCount > 0) {
+            _memories.value = updated
+            persistMemories(updated)
+        }
+        return expiredCount
+    }
+
+    @Synchronized
     fun pruneExpiredMemories(nowMillis: Long = System.currentTimeMillis()): Int {
         val current = _memories.value
         val active = current.filterNot { it.isExpired(nowMillis) }
@@ -146,6 +176,8 @@ class MemoryRepository(private val dir: File) {
             appendLine("- 常驻环境: ${p.frequentPlaces}")
             appendLine("- 沟通风格: ${p.communicationStyle}")
             appendLine("- 近期关注: ${p.recentFocus}")
+            appendLine("- 人格特征: ${p.personality}")
+            appendLine("- 自定义标签: ${p.customTags}")
             appendLine()
             appendLine("## 长期记忆 (${_memories.value.size} 条)")
             _memories.value.forEach { m ->
@@ -240,6 +272,8 @@ class MemoryRepository(private val dir: File) {
             appendLine("- frequentPlaces (常驻环境): ${p.frequentPlaces}")
             appendLine("- communicationStyle (沟通风格): ${p.communicationStyle}")
             appendLine("- recentFocus (近期关注): ${p.recentFocus}")
+            appendLine("- personality (人格/MBTI): ${p.personality}")
+            appendLine("- customTags (自定义标签): ${p.customTags}")
             appendLine("- 最后更新: ${sdf.format(Date(p.updatedAt))}")
 
             if (p.auditTrail.isNotEmpty()) {
@@ -266,6 +300,12 @@ class MemoryRepository(private val dir: File) {
         return formatContextBlock(_profile.value, _memories.value)
     }
 
+    fun buildTieredContextBlock(
+        queryText: String,
+        maxMemories: Int = 8,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String = formatTieredContextBlock(_profile.value, _memories.value, queryText, maxMemories, nowMillis)
+
     private fun readProfileFieldValue(p: UserProfile, field: String): String = when (field) {
         "nickname" -> p.nickname
         "sleepHabit" -> p.sleepHabit
@@ -274,6 +314,8 @@ class MemoryRepository(private val dir: File) {
         "frequentPlaces" -> p.frequentPlaces
         "communicationStyle" -> p.communicationStyle
         "recentFocus" -> p.recentFocus
+        "personality" -> p.personality
+        "customTags" -> p.customTags
         else -> ""
     }
 
@@ -285,6 +327,8 @@ class MemoryRepository(private val dir: File) {
         "frequentPlaces" -> p.copy(frequentPlaces = value)
         "communicationStyle" -> p.copy(communicationStyle = value)
         "recentFocus" -> p.copy(recentFocus = value)
+        "personality" -> p.copy(personality = value)
+        "customTags" -> p.copy(customTags = value)
         else -> null
     }
 
@@ -292,6 +336,7 @@ class MemoryRepository(private val dir: File) {
         "nickname" -> "博士"
         "communicationStyle" -> "自然直接"
         "recentFocus" -> "暂无"
+        "customTags" -> "暂无"
         else -> "待观察"
     }
 
@@ -345,10 +390,63 @@ class MemoryRepository(private val dir: File) {
             sb.appendLine("- 常驻地点/环境: ${profile.frequentPlaces}")
             sb.appendLine("- 沟通风格: ${profile.communicationStyle}")
             sb.appendLine("- 近期关注: ${profile.recentFocus}")
+            sb.appendLine("- 人格/MBTI: ${profile.personality}")
+            sb.appendLine("- 自定义标签: ${profile.customTags}")
             val activeMemories = memories.filterNot { it.isExpired(nowMillis) }
             if (activeMemories.isNotEmpty()) {
                 sb.appendLine("\n【长期记忆 (MEMORY)】")
                 activeMemories.take(25).forEach { item ->
+                    sb.appendLine("- [${item.category.label}] ${item.content}")
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        fun formatTieredContextBlock(
+            profile: UserProfile,
+            memories: List<MemoryItem>,
+            queryText: String,
+            maxMemories: Int = 8,
+            nowMillis: Long = System.currentTimeMillis()
+        ): String {
+            val sb = StringBuilder()
+            sb.appendLine("【用户画像摘要】")
+            sb.appendLine(
+                "称呼:${profile.nickname} | 作息:${profile.sleepHabit} | 人格:${profile.personality} | 沟通:${profile.communicationStyle}"
+            )
+            sb.appendLine(
+                "兴趣:${profile.interests} | 偏好:${profile.preferences} | 环境:${profile.frequentPlaces} | 关注:${profile.recentFocus} | 标签:${profile.customTags}"
+            )
+
+            val active = memories.filterNot { it.isExpired(nowMillis) }
+            if (active.isNotEmpty() && maxMemories > 0) {
+                val events = active.filter { it.category == MemoryCategory.EVENT }.take(3)
+                val qLower = queryText.trim().lowercase()
+                val tokens = buildSet {
+                    Regex("[a-z0-9_\\-]{2,}").findAll(qLower).forEach { add(it.value) }
+                    Regex("[\\u4e00-\\u9fa5]+").findAll(qLower).forEach { m ->
+                        val s = m.value
+                        for (i in 0 until s.length - 1) add(s.substring(i, i + 2))
+                    }
+                }
+                val others = active
+                    .filterNot { it.category == MemoryCategory.EVENT }
+                    .sortedWith(
+                        compareByDescending<MemoryItem> { item ->
+                            val text = item.content.lowercase()
+                            var score = if (item.category == MemoryCategory.PREFERENCE) 2 else 0
+                            tokens.forEach { tok -> if (text.contains(tok)) score += 4 }
+                            score
+                        }.thenByDescending { it.createdAt }
+                    )
+                val selected = mutableListOf<MemoryItem>()
+                selected.addAll(events)
+                for (item in others) {
+                    if (selected.size >= maxMemories) break
+                    if (selected.none { it.id == item.id }) selected.add(item)
+                }
+                sb.appendLine("\n【分层长期记忆 (生效共${active.size}条，按相关度注入${selected.size}条)】")
+                selected.forEach { item ->
                     sb.appendLine("- [${item.category.label}] ${item.content}")
                 }
             }

@@ -95,7 +95,80 @@ class EvolutionRepository(private val file: File) {
     fun buildPlaybookContext(maxItems: Int = 12): String =
         formatPlaybookBlock(_lessons.value, maxItems)
 
+    fun buildRelevantPlaybookContext(queryText: String, maxItems: Int = 4): String {
+        val selected = selectRelevantLessons(_lessons.value, queryText, maxItems)
+        if (selected.isEmpty()) return ""
+        return buildString {
+            append("## 相关进化经验（按问题筛选，省 Token 优先遵守）\n")
+            selected.forEach { lesson ->
+                val hitTag = if (lesson.hitCount > 1) "（${lesson.hitCount}次）" else ""
+                append("- [${lesson.category.label}]${hitTag} ${lesson.content}\n")
+            }
+        }.trimEnd()
+    }
+
     companion object {
+        fun selectRelevantLessons(
+            lessons: List<EvolutionLesson>,
+            queryText: String,
+            maxItems: Int = 4
+        ): List<EvolutionLesson> {
+            if (lessons.isEmpty() || maxItems <= 0) return emptyList()
+            val cleanQuery = queryText.trim().lowercase()
+            if (cleanQuery.isEmpty() || lessons.size <= maxItems) {
+                return lessons
+                    .sortedWith(compareByDescending<EvolutionLesson> { it.hitCount }.thenByDescending { it.createdAt })
+                    .take(maxItems)
+            }
+
+            val queryTokens = extractSearchTokens(cleanQuery)
+            val topStylePref = lessons
+                .filter { it.category == LessonCategory.STYLE_PREF }
+                .maxWithOrNull(compareBy<EvolutionLesson> { scoreLesson(it, queryTokens) }.thenBy { it.hitCount }.thenBy { it.createdAt })
+
+            val rankedAll = lessons
+                .sortedWith(
+                    compareByDescending<EvolutionLesson> { scoreLesson(it, queryTokens) }
+                        .thenByDescending { it.hitCount }
+                        .thenByDescending { it.createdAt }
+                )
+
+            val result = mutableListOf<EvolutionLesson>()
+            if (topStylePref != null) {
+                result.add(topStylePref)
+            }
+            for (item in rankedAll) {
+                if (result.size >= maxItems) break
+                if (result.none { it.id == item.id }) {
+                    result.add(item)
+                }
+            }
+            return result
+        }
+
+        private fun extractSearchTokens(text: String): Set<String> {
+            val tokens = HashSet<String>()
+            Regex("[a-z0-9_\\-]{2,}").findAll(text).forEach { tokens.add(it.value) }
+            val cjkRuns = Regex("[\\u4e00-\\u9fa5]+").findAll(text)
+            cjkRuns.forEach { m ->
+                val seg = m.value
+                for (i in 0 until seg.length - 1) {
+                    tokens.add(seg.substring(i, i + 2))
+                }
+            }
+            return tokens
+        }
+
+        private fun scoreLesson(lesson: EvolutionLesson, queryTokens: Set<String>): Int {
+            if (queryTokens.isEmpty()) return 0
+            val lower = lesson.content.lowercase()
+            var hits = 0
+            queryTokens.forEach { tok ->
+                if (lower.contains(tok)) hits += 3
+            }
+            return hits
+        }
+
         fun formatPlaybookBlock(lessons: List<EvolutionLesson>, maxItems: Int = 12): String {
             if (lessons.isEmpty()) return ""
             val selected = lessons

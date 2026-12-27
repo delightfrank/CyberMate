@@ -19,6 +19,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -219,16 +220,24 @@ class DeviceStatusHelper(private val context: Context) {
         quietEnabled: Boolean = false,
         quietStart: Int = 23,
         quietEnd: Int = 7,
-        bypassQuietHours: Boolean = false
+        bypassQuietHours: Boolean = false,
+        bypassWhenScreenOn: Boolean = false
     ): NotificationDispatchResult {
+        var nightOwlNote = ""
         if (quietEnabled && !bypassQuietHours &&
             QuietHoursGuard.isInQuietHours(startHour = quietStart, endHour = quietEnd)
         ) {
-            val range = QuietHoursGuard.formatQuietRange(quietStart, quietEnd)
-            return NotificationDispatchResult(
-                delivered = false,
-                message = "处于安静免打扰时段 ($range)，已静默记录未弹出通知：$title"
-            )
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val isScreenOn = pm?.isInteractive == true
+            if (bypassWhenScreenOn && isScreenOn) {
+                nightOwlNote = "（熬夜亮屏活跃例外放行）"
+            } else {
+                val range = QuietHoursGuard.formatQuietRange(quietStart, quietEnd)
+                return NotificationDispatchResult(
+                    delivered = false,
+                    message = "处于安静免打扰时段 ($range) 且屏幕已休眠，已静默记录未弹出通知：$title"
+                )
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
@@ -277,7 +286,7 @@ class DeviceStatusHelper(private val context: Context) {
 
         return runCatching {
             nm.notify((System.currentTimeMillis() % 100000).toInt(), notification)
-            NotificationDispatchResult(true, "已发送系统通知：$title - $body")
+            NotificationDispatchResult(true, "已发送系统通知：$title - ${body}$nightOwlNote")
         }.getOrElse { err ->
             NotificationDispatchResult(false, "发送系统通知失败：${err.message}")
         }

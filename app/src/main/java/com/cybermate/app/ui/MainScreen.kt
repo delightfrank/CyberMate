@@ -79,6 +79,7 @@ import com.cybermate.app.data.AutomationDiagnostics
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PreparedFile
 import com.cybermate.app.data.PreparedImage
+import com.cybermate.app.data.UsageRepository
 import com.cybermate.app.data.VoiceAssistantHelper
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AutomationRule
@@ -486,79 +487,94 @@ fun MainScreen(app: CyberMateApp) {
         ) { innerPadding ->
             Box(modifier = Modifier.padding(innerPadding)) {
                 when (selectedTab) {
-                    0 -> ChatScreen(
-                        petState = petState,
-                        deviceSnapshot = deviceSnapshot,
-                        messages = messages,
-                        isSending = isSending,
-                        modelName = config.modelName,
-                        hasVisionModel = AttachmentHelper.resolveVisionApiConfig(config) != null,
-                        voiceHelper = voiceHelper,
-                        streamingText = streamingText,
-                        streamingReasoning = streamingReasoning,
-                        liveProgress = liveProgress,
-                        evolutionNotice = evolutionNotice,
-                        errorText = chatError,
-                        showPetPanel = showPetPanel,
-                        missingCriticalPermHint = missingCriticalPermHint,
-                        onOpenPermissions = { selectedTab = 4 },
-                        activePlan = plans.firstOrNull { it.status == "ACTIVE" || it.status == "PAUSED" },
-                        onTogglePausePlan = { plan ->
-                            val nextStatus = if (plan.status == "PAUSED") "ACTIVE" else "PAUSED"
-                            app.planRepository.setPlanStatus(plan.id, nextStatus)
-                        },
-                        onResumePlanInChat = { plan ->
-                            if (plan.status == "PAUSED") {
-                                app.planRepository.setPlanStatus(plan.id, "ACTIVE")
-                            }
-                            dispatchChatPrompt(
-                                "请继续推进任务计划「${plan.goal}」(plan_id=${plan.id}) 未完成的步骤，并在完成后调用 update_plan_step 给出客观回执。"
-                            )
-                        },
-                        onCancelPlan = { plan ->
-                            app.planRepository.setPlanStatus(plan.id, "CANCELLED")
-                        },
-                        pendingConfirmation = pendingConfirmation,
-                        onResolveConfirmation = { decision ->
-                            app.agentEngine.resolveConfirmation(decision)
-                        },
-                        onSend = ::dispatchChatPrompt,
-                        onStop = {
-                            voiceHelper.stopSpeaking()
-                            app.agentEngine.requestEmergencyStop()
-                        },
-                        onDismissEvolutionNotice = {
-                            app.agentEngine.dismissEvolutionNotice()
-                        },
-                        onRegenerate = {
-                            if (!isSending) {
-                                chatError = null
-                                isSending = true
-                                scope.launch {
-                                    val res = app.agentEngine.regenerateLastReply()
-                                    if (res.isFailure) {
-                                        chatError = res.exceptionOrNull()?.message ?: "重试失败"
-                                    }
-                                    isSending = false
+                    0 -> {
+                        val todayCost = UsageRepository.estimateCostCny(
+                            config.modelName,
+                            usageStats.todayPromptTokens,
+                            usageStats.todayCompletionTokens
+                        )
+                        val isOverBudget = todayCost >= config.dailyBudgetCny
+                        val todayUsageLabel = if (usageStats.todayRequests > 0) {
+                            "今日 ¥${UsageRepository.formatCny(todayCost)} · ${usageStats.todayRequests}次"
+                        } else ""
+                        ChatScreen(
+                            petState = petState,
+                            deviceSnapshot = deviceSnapshot,
+                            messages = messages,
+                            isSending = isSending,
+                            modelName = config.modelName,
+                            hasVisionModel = AttachmentHelper.resolveVisionApiConfig(config) != null,
+                            skills = skills,
+                            todayUsageLabel = todayUsageLabel,
+                            isOverBudget = isOverBudget,
+                            onStartNewChat = { app.chatRepository.newSession() },
+                            voiceHelper = voiceHelper,
+                            streamingText = streamingText,
+                            streamingReasoning = streamingReasoning,
+                            liveProgress = liveProgress,
+                            evolutionNotice = evolutionNotice,
+                            errorText = chatError,
+                            showPetPanel = showPetPanel,
+                            missingCriticalPermHint = missingCriticalPermHint,
+                            onOpenPermissions = { selectedTab = 4 },
+                            activePlan = plans.firstOrNull { it.status == "ACTIVE" || it.status == "PAUSED" },
+                            onTogglePausePlan = { plan ->
+                                val nextStatus = if (plan.status == "PAUSED") "ACTIVE" else "PAUSED"
+                                app.planRepository.setPlanStatus(plan.id, nextStatus)
+                            },
+                            onResumePlanInChat = { plan ->
+                                if (plan.status == "PAUSED") {
+                                    app.planRepository.setPlanStatus(plan.id, "ACTIVE")
                                 }
+                                dispatchChatPrompt(
+                                    "请继续推进任务计划「${plan.goal}」(plan_id=${plan.id}) 未完成的步骤，并在完成后调用 update_plan_step 给出客观回执。"
+                                )
+                            },
+                            onCancelPlan = { plan ->
+                                app.planRepository.setPlanStatus(plan.id, "CANCELLED")
+                            },
+                            pendingConfirmation = pendingConfirmation,
+                            onResolveConfirmation = { decision ->
+                                app.agentEngine.resolveConfirmation(decision)
+                            },
+                            onSend = ::dispatchChatPrompt,
+                            onStop = {
+                                voiceHelper.stopSpeaking()
+                                app.agentEngine.requestEmergencyStop()
+                            },
+                            onDismissEvolutionNotice = {
+                                app.agentEngine.dismissEvolutionNotice()
+                            },
+                            onRegenerate = {
+                                if (!isSending) {
+                                    chatError = null
+                                    isSending = true
+                                    scope.launch {
+                                        val res = app.agentEngine.regenerateLastReply()
+                                        if (res.isFailure) {
+                                            chatError = res.exceptionOrNull()?.message ?: "重试失败"
+                                        }
+                                        isSending = false
+                                    }
+                                }
+                            },
+                            onSaveAsSkill = { msg ->
+                                val toolsUsed = msg.toolLogs.joinToString(" -> ") { it.toolName }
+                                dispatchChatPrompt(
+                                    "请把刚才完成的流程（涉及工具：$toolsUsed）使用 create_skill 总结并保存为一个可复用的自定义技能，方便以后一键调用。"
+                                )
+                            },
+                            onCopyText = { text ->
+                                app.deviceHelper.setClipboardText(text)
+                            },
+                            onPositiveFeedback = {
+                                app.petRepository.addExp(5, completedTask = false)
+                            },
+                            onNegativeFeedback = { cat, correction ->
+                                app.evolutionRepository.addLesson(cat, correction, source = "user_feedback")
                             }
-                        },
-                        onSaveAsSkill = { msg ->
-                            val toolsUsed = msg.toolLogs.joinToString(" -> ") { it.toolName }
-                            dispatchChatPrompt(
-                                "请把刚才完成的流程（涉及工具：$toolsUsed）使用 create_skill 总结并保存为一个可复用的自定义技能，方便以后一键调用。"
-                            )
-                        },
-                        onCopyText = { text ->
-                            app.deviceHelper.setClipboardText(text)
-                        },
-                        onPositiveFeedback = {
-                            app.petRepository.addExp(5, completedTask = false)
-                        },
-                        onNegativeFeedback = { cat, correction ->
-                            app.evolutionRepository.addLesson(cat, correction, source = "user_feedback")
-                        }
-                    )
+                        )
+                    }
                     1 -> AutomationScreen(
                         rules = rules,
                         logs = logs,
@@ -588,6 +604,18 @@ fun MainScreen(app: CyberMateApp) {
                             AutomationDiagnostics.runPreflight(context, config, activeCount)
                         },
                         detectConflicts = { candidate -> app.automationRepository.detectConflicts(candidate) },
+                        onArchiveRule = { id, archived ->
+                            if (archived) {
+                                app.scheduler.cancelRule(id)
+                                app.automationRepository.getRule(id)?.let { rule ->
+                                    app.memoryRepository.expireMemoriesForRule(rule.id, rule.name)
+                                }
+                            }
+                            app.automationRepository.archiveRule(id, archived)
+                        },
+                        onArchiveAllDisabled = {
+                            app.automationRepository.archiveAllDisabled()
+                        },
                         onDelete = { id ->
                             app.automationRepository.getRule(id)?.let { rule ->
                                 app.memoryRepository.expireMemoriesForRule(rule.id, rule.name)

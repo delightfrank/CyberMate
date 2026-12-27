@@ -22,6 +22,7 @@ import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.ChatAttachment
 import com.cybermate.app.model.ChatMessage
+import com.cybermate.app.model.CustomSkill
 import com.cybermate.app.model.EvolutionLesson
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
@@ -270,7 +271,7 @@ class CyberMateCoreTest {
         val skillsFile = File(tempDir, "custom_skills.json").apply { deleteOnExit() }
 
         val repo = SkillRepository(skillsFile)
-        assertEquals(2, repo.skills.value.size)
+        assertEquals(3, repo.skills.value.size)
         assertTrue(skillsFile.exists())
 
         val created = repo.createOrUpdateSkill(
@@ -292,7 +293,7 @@ class CyberMateCoreTest {
         assertEquals(2, updated.version)
 
         val reloaded = SkillRepository(skillsFile)
-        assertEquals(3, reloaded.skills.value.size)
+        assertEquals(4, reloaded.skills.value.size)
         assertTrue(reloaded.findByNameOrId("汇率速查")?.version == 2)
     }
 
@@ -1003,5 +1004,129 @@ class CyberMateCoreTest {
         // Latest 2 messages remain untruncated
         assertEquals(900, compacted[2].content!!.length)
         assertEquals(900, compacted[3].content!!.length)
+    }
+
+    @Test
+    fun memoryRepository_reconcilesStaleRuleMemoriesAndSupportsPersonalityFields() {
+        val tempDir = File.createTempFile("mem_reconcile_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = MemoryRepository(tempDir)
+        repo.addMemory("当前已设：一次性叫醒 12-28 08:00", MemoryCategory.EVENT, relatedRuleId = "r_missing")
+        repo.addMemory("只要一次性叫醒偏好", MemoryCategory.PREFERENCE)
+        repo.updateProfileField("personality", "INTJ-A", reason = "用户告知 MBTI")
+        repo.updateProfileField("customTags", "夜猫子,工程控", reason = "个人标签")
+
+        assertEquals("INTJ-A", repo.profile.value.personality)
+        assertEquals("夜猫子,工程控", repo.profile.value.customTags)
+
+        // 0 active rules -> stale scheduled memory must auto-expire while pure preference stays active
+        val expiredCount = repo.reconcileWithActiveRules(emptyList())
+        assertEquals(1, expiredCount)
+        val tiered = repo.buildTieredContextBlock("明天穿搭建议")
+        assertFalse(tiered.contains("12-28 08:00"))
+        assertTrue(tiered.contains("只要一次性叫醒偏好"))
+        assertTrue(tiered.contains("INTJ-A"))
+        assertTrue(tiered.contains("夜猫子,工程控"))
+    }
+
+    @Test
+    fun evolutionRepository_selectsQueryRelevantLessonsToSaveTokens() {
+        val lessons = listOf(
+            EvolutionLesson("l1", LessonCategory.STYLE_PREF, "回复直接给要点不啰嗦", hitCount = 3),
+            EvolutionLesson("l2", LessonCategory.ACTION_TIP, "打开B站先点右上角跳过广告"),
+            EvolutionLesson("l3", LessonCategory.PITFALL, "高德地图搜索框需要点一次再输入"),
+            EvolutionLesson("l4", LessonCategory.ACTION_TIP, "网易云音乐每日推荐入口在首页"),
+            EvolutionLesson("l5", LessonCategory.PITFALL, "外卖软件弹窗先点暂不更新"),
+            EvolutionLesson("l6", LessonCategory.ACTION_TIP, "淘宝购物车结算前先核对地址"),
+            EvolutionLesson("l7", LessonCategory.ACTION_TIP, "相册打不开图片可用截屏读字替代")
+        )
+        val selected = EvolutionRepository.selectRelevantLessons(lessons, "帮我打开B站跳过广告", maxItems = 4)
+        assertEquals(4, selected.size)
+        assertTrue(selected.any { it.id == "l1" }) // top STYLE_PREF kept
+        assertTrue(selected.any { it.id == "l2" }) // query-relevant B站 hit
+    }
+
+    @Test
+    fun automationRepository_archivesOneShotOnSuccessAndArchivesAllDisabled() {
+        val tempDir = File.createTempFile("auto_archive_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = AutomationRepository(tempDir)
+        repo.addRule(
+            AutomationRule(
+                id = "r_once",
+                name = "一次性早起",
+                triggerType = TriggerType.ONE_SHOT_TIME,
+                triggerValue = "2026-12-28 08:00",
+                actionPrompt = "叫醒"
+            )
+        )
+        repo.addRule(
+            AutomationRule(
+                id = "r_off",
+                name = "停用规则A",
+                triggerType = TriggerType.DAILY_TIME,
+                triggerValue = "09:00",
+                actionPrompt = "a",
+                enabled = false
+            )
+        )
+        repo.addRule(
+            AutomationRule(
+                id = "r_on",
+                name = "启用规则B",
+                triggerType = TriggerType.DAILY_TIME,
+                triggerValue = "10:00",
+                actionPrompt = "b",
+                enabled = true
+            )
+        )
+
+        // One-shot rule auto-archives on success
+        repo.recordExecution("r_once", "一次性早起", success = true, summary = "已唤醒")
+        assertTrue(repo.getRule("r_once")?.archived == true)
+        assertFalse(repo.getRule("r_once")?.enabled == true)
+
+        // Archiving disabled rules archives default/disabled rules while keeping active rules untouched
+        val archivedCount = repo.archiveAllDisabled()
+        assertTrue(archivedCount >= 1)
+        assertTrue(repo.getRule("r_off")?.archived == true)
+        assertFalse(repo.getRule("r_on")?.archived == true)
+        assertTrue(repo.buildActiveRulesPromptBlock().contains("启用规则B"))
+        assertFalse(repo.buildActiveRulesPromptBlock().contains("一次性早起"))
+    }
+
+    @Test
+    fun skillRepository_matchesTriggerKeywordsForDiscovery() {
+        val skills = listOf(
+            CustomSkill(
+                id = "s_weather",
+                name = "城市实时天气速查",
+                description = "查天气气温",
+                type = SkillType.HTTP_TEMPLATE,
+                triggerKeywords = "天气,气温,穿搭,下雨",
+                content = "https://wttr.in/{{city}}"
+            ),
+            CustomSkill(
+                id = "s_reply",
+                name = "高情商回复润色",
+                description = "婉拒和润色",
+                type = SkillType.PROMPT_TOOL,
+                triggerKeywords = "润色,婉拒,高情商,回复",
+                content = "润色"
+            )
+        )
+        val weatherMatches = SkillRepository.matchSkillsForQuery(skills, "今天北京天气适合什么穿搭", limit = 2)
+        assertEquals(1, weatherMatches.size)
+        assertEquals("s_weather", weatherMatches.first().id)
+
+        val replyMatches = SkillRepository.matchSkillsForQuery(skills, "帮我高情商婉拒一下同事", limit = 2)
+        assertEquals(1, replyMatches.size)
+        assertEquals("s_reply", replyMatches.first().id)
     }
 }

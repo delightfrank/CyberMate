@@ -315,7 +315,8 @@ class AgentEngine(
         conversation: List<OpenAiMessageDto>,
         isAutonomous: Boolean
     ): Result<ChatMessage> {
-        val systemPrompt = buildSystemPrompt(config, isAutonomous)
+        val latestUserQuery = conversation.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val systemPrompt = buildSystemPrompt(config, isAutonomous, latestUserQuery)
         val workingMessages = mutableListOf(
             OpenAiMessageDto(role = "system", content = systemPrompt)
         )
@@ -577,13 +578,25 @@ class AgentEngine(
         )
     }
 
-    private fun buildSystemPrompt(config: ApiConfig, isAutonomous: Boolean): String {
+    private fun buildSystemPrompt(
+        config: ApiConfig,
+        isAutonomous: Boolean,
+        latestUserQuery: String = ""
+    ): String {
         val snap = deviceHelper.getSnapshot()
-        val memoryContext = memoryRepository.buildContextBlock()
-        val playbookContext = evolutionRepository.buildPlaybookContext()
+        memoryRepository.reconcileWithActiveRules(automationRepository.rules.value)
+        val memoryContext = memoryRepository.buildTieredContextBlock(latestUserQuery, maxMemories = 8)
+        val playbookContext = evolutionRepository.buildRelevantPlaybookContext(latestUserQuery, maxItems = 4)
         val activePlanContext = planRepository.buildActivePlanPromptBlock()
         val activeRulesContext = automationRepository.buildActiveRulesPromptBlock()
+        val matchedSkills = skillRepository.matchRelevantSkills(latestUserQuery, limit = 2)
         val skillsSummary = skillRepository.buildSkillsSummary()
+        val todayStats = usageRepository.stats.value
+        val todayCost = UsageRepository.estimateCostCny(
+            config.modelName,
+            todayStats.todayPromptTokens,
+            todayStats.todayCompletionTokens
+        )
         val quietRange = QuietHoursGuard.formatQuietRange(config.quietStartHour, config.quietEndHour)
         val inQuietNow = QuietHoursGuard.isInQuietHours(startHour = config.quietStartHour, endHour = config.quietEndHour)
         val dateFormat = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.CHINA)
@@ -624,7 +637,7 @@ class AgentEngine(
             appendLine("   - 定时任务是否有效一律以【当前生效自动化规则（系统实时真相源）】为准！若长期记忆中仍残存旧的「当前已设闹钟/叫醒」而真相源列表中不存在，视为已失效，严禁对用户声称仍然有效，并主动调用 delete_memory 清除过期记忆；新建一次性定时也不需要再写入永久 FACT 记忆。")
             appendLine("   - 遇到“明天”“后天”“8号”或深夜提到“明早”时，必须在回复或创建规则前明确折算成精确 YYYY-MM-DD HH:mm 并主动确认一遍，防止差一天误操作！")
             appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm。")
-            appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange" else "关闭"}），非紧急提醒禁止反复催促或弹窗打扰。")
+            appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange，亮屏例外=${if (config.quietBypassWhenScreenOn) "开" else "关"}" else "关闭"}），非紧急提醒禁止在对方入睡后反复弹窗打扰。")
             appendLine("5. 记忆主权、计划与自检：写 EVENT/临时定时记忆传 expires_at（到期自动休眠）；复杂任务先 create_plan 并逐步 update_plan_step；自研技能后调用 verify_skill 验证用例。")
             appendLine("6. 一次到位、少空转：用户要办的事（设提醒、读图、查信息、开应用）直接调用工具落地并给出简明客观回执，不要连发长篇诊断却不下手；对音量/亮度等易被外部调节的状态，只陈述调用时结果，不承诺后续永久不变。")
             appendLine()
@@ -636,7 +649,17 @@ class AgentEngine(
             appendLine("- 电量: ${snap.batteryPct}% (${if (snap.isCharging) "充电中" else "未充电"})")
             appendLine("- 网络/声音: Wi-Fi ${if (snap.isWifiConnected) "已连接" else "未连接"} | 媒体音量 ${snap.mediaVolumePct}% | 响铃 ${snap.ringerModeLabel} | 勿扰 ${snap.dndModeLabel}")
             appendLine("- 屏幕亮度: ${snap.screenBrightnessPct}% | 系统下一闹钟: ${snap.nextAlarmLabel}")
+            if (todayCost >= config.dailyBudgetCny) {
+                appendLine("- ⚠️ 今日估算花费 ¥${UsageRepository.formatCny(todayCost)} 已超预算 ¥${UsageRepository.formatCny(config.dailyBudgetCny)}（${todayStats.todayRequests}次），请回复精炼简洁！")
+            }
             appendLine()
+            if (matchedSkills.isNotEmpty()) {
+                appendLine("【命中现成技能，请优先用 run_skill】")
+                matchedSkills.forEach { s ->
+                    appendLine("- ${s.name} (id=${s.id}): ${s.description} | 参数: ${s.parametersSchema}")
+                }
+                appendLine()
+            }
             if (activePlanContext.isNotBlank()) {
                 appendLine(activePlanContext)
                 appendLine()
