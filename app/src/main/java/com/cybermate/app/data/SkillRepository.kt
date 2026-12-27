@@ -31,14 +31,38 @@ class SkillRepository(private val file: File) {
         }
         val loaded = runCatching {
             json.decodeFromString<List<CustomSkill>>(file.readText())
-        }.getOrElse { emptyList() }
-        // 为旧版已安装的默认样本补全触发词，提升主动推荐发现性
+        }.getOrElse { emptyList() }.toMutableList()
+        val markerFile = File(file.parentFile, "skills_builtin_ver.txt")
+        val markerVer = runCatching { if (markerFile.exists()) markerFile.readText().trim() else "" }.getOrDefault("")
         val defaultKwById = mapOf(
             "skill_weather_wttr" to "天气,气温,下雨,穿衣,穿搭,温度",
             "skill_tactful_reply" to "润色,回复,高情商,婉拒,措辞,怎么回,发消息",
             "skill_image_extract" to "截图,识图,图片,验证码,取件码,二维码,发票,报错"
         )
         var changed = false
+        if (markerVer != "2") {
+            val builtIns = seedBuiltInSamples()
+            if (loaded.none { it.id == "skill_image_extract" }) {
+                builtIns.firstOrNull { it.id == "skill_image_extract" }?.let {
+                    loaded.add(it)
+                    changed = true
+                }
+            }
+            for (i in loaded.indices) {
+                val s = loaded[i]
+                if (s.id == "skill_weather_wttr") {
+                    val nextSchema = "city (可选，城市中文或拼音，如 北京/Shanghai；留空自动读取画像常驻城市)"
+                    if (s.parametersSchema != nextSchema) {
+                        loaded[i] = s.copy(parametersSchema = nextSchema)
+                        changed = true
+                    }
+                }
+            }
+            runCatching {
+                file.parentFile?.mkdirs()
+                markerFile.writeText("2")
+            }
+        }
         val migrated = loaded.map { skill ->
             val fallbackKw = defaultKwById[skill.id]
             if (skill.triggerKeywords.isBlank() && fallbackKw != null) {
@@ -60,7 +84,7 @@ class SkillRepository(private val file: File) {
                 name = "城市实时天气速查",
                 description = "通过 wttr.in 查询任意城市的实时天气、气温与风况摘要",
                 type = SkillType.HTTP_TEMPLATE,
-                parametersSchema = "city (城市拼音或英文，如 Beijing / Shanghai)",
+                parametersSchema = "city (可选，城市中文或拼音，如 北京/Shanghai；留空自动读取画像常驻城市)",
                 triggerKeywords = "天气,气温,下雨,穿衣,穿搭,温度",
                 content = "https://wttr.in/{{city}}?format=3&lang=zh",
                 sampleParamsJson = "{\"city\":\"Beijing\"}",
@@ -228,7 +252,12 @@ class SkillRepository(private val file: File) {
         if (list.isEmpty()) return "（暂无自定义技能，可使用 create_skill 为用户打造并沉淀新技能）"
         return buildString {
             list.forEach { s ->
-                append("- [${s.type.label}] ${s.name} (id=${s.id}, v${s.version}, 已运行${s.runCount}次): ${s.description}")
+                val vTag = when (s.lastVerifyPassed) {
+                    true -> "已验证"
+                    false -> "验证失败"
+                    null -> "未验证"
+                }
+                append("- [${s.type.label}] ${s.name} (id=${s.id}, v${s.version}, 运行${s.runCount}次, $vTag): ${s.description}")
                 if (s.parametersSchema.isNotBlank()) {
                     append(" | 参数: ${s.parametersSchema}")
                 }

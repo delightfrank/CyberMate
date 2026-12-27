@@ -115,6 +115,7 @@ fun ChatScreen(
     skills: List<CustomSkill> = emptyList(),
     todayUsageLabel: String = "",
     isOverBudget: Boolean = false,
+    isLiteModeActive: Boolean = false,
     onStartNewChat: () -> Unit = {},
     voiceHelper: VoiceAssistantHelper? = null,
     streamingText: String = "",
@@ -310,7 +311,7 @@ fun ChatScreen(
                 }
             }
         }
-        if (todayUsageLabel.isNotBlank()) {
+        if (todayUsageLabel.isNotBlank() || isLiteModeActive) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -318,13 +319,19 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val baseLabel = todayUsageLabel.ifBlank { "省流已开启" }
+                val stripText = when {
+                    isLiteModeActive -> "⚡ 精简省流模式 · $baseLabel"
+                    isOverBudget -> "⚠️ $baseLabel（已超每日预算，建议精简或开新对话）"
+                    else -> "📊 $baseLabel"
+                }
                 Text(
-                    text = if (isOverBudget) "⚠️ $todayUsageLabel（已超每日预算，建议精简或开新对话）" else "📊 $todayUsageLabel",
+                    text = stripText,
                     fontSize = 11.sp,
-                    color = if (isOverBudget) colors.amber else colors.textSecondary,
+                    color = if (isOverBudget || isLiteModeActive) colors.amber else colors.textSecondary,
                     modifier = Modifier.weight(1f)
                 )
-                if (isOverBudget && messages.size > 4) {
+                if ((isOverBudget || isLiteModeActive) && messages.size > 4) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "开新对话",
@@ -630,27 +637,54 @@ fun ChatScreen(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = shownError,
-                    color = colors.red,
-                    fontSize = 12.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = shownError,
+                        color = colors.red,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!localMediaError.isNullOrBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "关闭",
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { localMediaError = null }
+                        )
+                    }
+                }
                 if (!localMediaError.isNullOrBlank() && (localMediaError!!.contains("图片") || localMediaError!!.contains("相机"))) {
                     val accConnected = PermissionHelper.isAccessibilityEnabled(context) &&
                         CyberMateAccessibilityService.instance != null
                     if (accConnected) {
                         Text(
-                            text = "💡 替代路径：可在相册打开图片停在屏幕上，回来对我说「截屏读字」即可识别。",
-                            color = colors.cyan,
-                            fontSize = 11.sp
-                        )
-                    } else {
-                        Text(
-                            text = "💡 替代路径未开启：点此去开启无障碍服务，即可在相册停留后直接「截屏读字」→",
+                            text = "💡 替代路径：在相册打开图片停留后，点此直接「截屏读字」→",
                             color = colors.cyan,
                             fontSize = 11.sp,
-                            modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(context) }
+                            modifier = Modifier.clickable {
+                                localMediaError = null
+                                onSend("请帮我截屏读字并提取关键信息", emptyList(), emptyList())
+                            }
                         )
+                    } else {
+                        Surface(
+                            color = colors.cyan.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(context) }
+                        ) {
+                            Text(
+                                text = "⚡ 一键去开无障碍（开启后可在相册打开图直接「截屏读字」）→",
+                                color = colors.cyan,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1357,6 +1391,24 @@ private fun ChatGptMessageItem(
                 codeBgColor = colors.codeBg,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (message.content.contains("无障碍服务尚未开启") || message.content.contains("未开启 CyberMate 无障碍服务")) {
+                val ctx = LocalContext.current
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    color = colors.cyan.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(ctx) }
+                ) {
+                    Text(
+                        text = "⚡ 一键前往开启无障碍服务 →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.cyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
 
             Spacer(Modifier.height(6.dp))
             Row(

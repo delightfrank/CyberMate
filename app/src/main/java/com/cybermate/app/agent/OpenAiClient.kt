@@ -44,11 +44,12 @@ class OpenAiClient {
     suspend fun chatCompletion(
         config: ApiConfig,
         messages: List<OpenAiMessageDto>,
-        tools: List<OpenAiToolDefDto>? = null
+        tools: List<OpenAiToolDefDto>? = null,
+        maxTokens: Int? = null
     ): Result<OpenAiMessageDto> = withContext(Dispatchers.IO) {
         validateConfig(config)?.let { return@withContext Result.failure(IllegalStateException(it)) }
 
-        val request = buildRequest(config, messages, tools, stream = false)
+        val request = buildRequest(config, messages, tools, stream = false, maxTokens = maxTokens)
         executeWithRetry {
             client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
@@ -67,12 +68,13 @@ class OpenAiClient {
         config: ApiConfig,
         messages: List<OpenAiMessageDto>,
         tools: List<OpenAiToolDefDto>? = null,
+        maxTokens: Int? = null,
         onContentDelta: (String) -> Unit = {},
         onReasoningDelta: (String) -> Unit = {}
     ): Result<OpenAiMessageDto> = withContext(Dispatchers.IO) {
         validateConfig(config)?.let { return@withContext Result.failure(IllegalStateException(it)) }
 
-        val request = buildRequest(config, messages, tools, stream = true)
+        val request = buildRequest(config, messages, tools, stream = true, maxTokens = maxTokens)
         executeWithRetry {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -137,7 +139,8 @@ class OpenAiClient {
         config: ApiConfig,
         messages: List<OpenAiMessageDto>,
         tools: List<OpenAiToolDefDto>?,
-        stream: Boolean
+        stream: Boolean,
+        maxTokens: Int? = null
     ): Request {
         val endpoint = config.baseUrl.trimEnd('/') + "/chat/completions"
         val payload = OpenAiChatRequest(
@@ -145,7 +148,8 @@ class OpenAiClient {
             messages = messages,
             tools = tools?.takeIf { it.isNotEmpty() },
             temperature = 0.25,
-            stream = stream
+            stream = stream,
+            maxTokens = maxTokens
         )
         val bodyStr = serializeRequestJson(payload, json)
         return Request.Builder()
@@ -265,6 +269,7 @@ class OpenAiClient {
                 put("model", payload.model)
                 put("temperature", payload.temperature)
                 put("stream", payload.stream)
+                payload.maxTokens?.let { put("max_tokens", it) }
                 payload.tools?.takeIf { it.isNotEmpty() }?.let { tools ->
                     put("tools", json.encodeToJsonElement(tools))
                 }
