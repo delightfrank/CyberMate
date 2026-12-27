@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,7 +141,7 @@ fun ChatScreen(
     var showAttachStrip by remember { mutableStateOf(false) }
     val pendingImages = remember { mutableStateListOf<PreparedImage>() }
     val pendingFiles = remember { mutableStateListOf<PreparedFile>() }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var localMediaError by remember { mutableStateOf<String?>(null) }
     var isListening by remember { mutableStateOf(false) }
     var expandPlanCard by remember { mutableStateOf(false) }
@@ -165,7 +166,7 @@ fun ChatScreen(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = pendingCameraUri
+        val uri = pendingCameraUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (success && uri != null) {
             showAttachStrip = false
             scope.launch {
@@ -186,7 +187,7 @@ fun ChatScreen(
         if (granted) {
             runCatching {
                 val (_, uri) = AttachmentHelper.createTempCameraFileAndUri(context)
-                pendingCameraUri = uri
+                pendingCameraUriStr = uri.toString()
                 cameraLauncher.launch(uri)
             }.onFailure { localMediaError = "无法启动相机：${it.message}" }
         } else {
@@ -699,7 +700,7 @@ fun ChatScreen(
                             if (hasCam) {
                                 runCatching {
                                     val (_, uri) = AttachmentHelper.createTempCameraFileAndUri(context)
-                                    pendingCameraUri = uri
+                                    pendingCameraUriStr = uri.toString()
                                     cameraLauncher.launch(uri)
                                 }.onFailure { localMediaError = "无法启动相机：${it.message}" }
                             } else {

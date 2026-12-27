@@ -944,4 +944,64 @@ class CyberMateCoreTest {
         val summary = LocalVisionHelper.formatVisionSummary(errResult, includeCoords = false, maskSensitive = true)
         assertTrue(summary.contains("【本地离线 OCR 异常】模型加载失败"))
     }
+
+    @Test
+    fun attachmentHelper_computesScaledDimensionsAndSampleSize() {
+        // Tall 1080x2400 screenshot under 2048px preserves readable 921px width
+        val (w2048, h2048) = AttachmentHelper.computeScaledDimensions(1080, 2400, 2048)
+        assertEquals(921, w2048)
+        assertEquals(2048, h2048)
+
+        // Under 1024px for API payload
+        val (w1024, h1024) = AttachmentHelper.computeScaledDimensions(1080, 2400, 1024)
+        assertEquals(460, w1024)
+        assertEquals(1024, h1024)
+
+        // Small image stays untouched
+        assertEquals(800 to 600, AttachmentHelper.computeScaledDimensions(800, 600, 2048))
+        assertEquals(1, AttachmentHelper.computeSampleSize(1080, 2400, 2048))
+        assertEquals(2, AttachmentHelper.computeSampleSize(4500, 6000, 2048))
+    }
+
+    @Test
+    fun agentEngine_compactsOlderHistoryWhilePreservingRecentTurnsAndImagePaths() {
+        val longOldText = "A".repeat(900)
+        val longOldOcr = "OCR_LINE_".repeat(50)
+        val recentText = "B".repeat(900)
+        val msgs = listOf(
+            ChatMessage(
+                id = "u0",
+                role = "user",
+                content = longOldText,
+                attachments = listOf(
+                    ChatAttachment(
+                        kind = AttachmentKind.IMAGE,
+                        name = "old_shot.jpg",
+                        previewText = longOldOcr,
+                        localPath = "/cache/old_shot.jpg"
+                    )
+                )
+            ),
+            ChatMessage(id = "a0", role = "assistant", content = longOldText),
+            ChatMessage(id = "u1", role = "user", content = recentText),
+            ChatMessage(id = "a1", role = "assistant", content = recentText)
+        )
+        val compacted = AgentEngine.compactHistoryMessages(
+            recent = msgs,
+            currentUserMsgId = null,
+            visionAugmentations = "",
+            currentFiles = emptyList(),
+            currentImages = emptyList(),
+            primarySupportsVision = false
+        )
+        assertEquals(4, compacted.size)
+        // Older turns compacted, while keeping /cache/old_shot.jpg path for read_image
+        assertTrue(compacted[0].content!!.contains("较早对话已精简"))
+        assertTrue(compacted[0].content!!.contains("/cache/old_shot.jpg"))
+        assertTrue(compacted[0].content!!.contains("历史图片文字已折叠"))
+        assertTrue(compacted[1].content!!.contains("较早对话已精简"))
+        // Latest 2 messages remain untruncated
+        assertEquals(900, compacted[2].content!!.length)
+        assertEquals(900, compacted[3].content!!.length)
+    }
 }
