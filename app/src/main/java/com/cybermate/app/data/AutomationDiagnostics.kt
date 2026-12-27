@@ -28,8 +28,12 @@ object AutomationDiagnostics {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
         val netOk = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val accEnabled = PermissionHelper.isAccessibilityEnabled(context)
+        val accBound = com.cybermate.app.accessibility.CyberMateAccessibilityService.instance != null
+        val accOk = accEnabled && accBound
+        val notifListenerOk = PermissionHelper.isNotificationListenerEnabled(context)
 
-        val items = listOf(
+        val coreItems = listOf(
             ChannelCheckItem(
                 name = "通知推送通道",
                 passed = notifOk,
@@ -57,13 +61,36 @@ object AutomationDiagnostics {
             )
         )
 
-        val criticalOk = notifOk && netOk && apiOk
-        val failedList = items.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
-        val summary = if (items.all { it.passed }) {
-            "✅ 全部 5 项运行通道自检通过，明早或定时到点可正常执行与回执。"
-        } else {
-            val prefix = if (criticalOk) "⚠️ 关键通道可用，但存在优化项：" else "❌ 检测到阻塞风险："
-            "$prefix$failedList"
+        val perceptionItems = listOf(
+            ChannelCheckItem(
+                name = "无障碍服务（读屏与截屏识字）",
+                passed = accOk,
+                detail = when {
+                    accOk -> "已连接，支持读屏、跨 App 操作与实时截屏 OCR"
+                    accEnabled && !accBound -> "系统无障碍开关已开但服务未绑定，请先关闭再重新开启一次"
+                    else -> "未在系统无障碍中开启，read_screen 与 capture_screen_ocr 不可用"
+                }
+            ),
+            ChannelCheckItem(
+                name = "通知使用权（取件码与账单感知）",
+                passed = notifListenerOk,
+                detail = if (notifListenerOk) "已开启，可自动捕获取件码与通知" else "未开启，get_recent_notifications 无法读取外部应用通知"
+            )
+        )
+
+        val items = coreItems + perceptionItems
+        val coreAllOk = coreItems.all { it.passed }
+        val failedCore = coreItems.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
+        val failedExt = perceptionItems.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
+        val summary = when {
+            items.all { it.passed } ->
+                "✅ 全部 7 项通道自检通过（定时核心 5 项 + 无障碍读屏/截屏 + 通知感知均就绪）。"
+            coreAllOk ->
+                "⚠️ 定时核心 5 项通过，但视觉/感知扩展未全开：$failedExt（不影响定时提醒，但影响读屏/截屏识字或通知抓取）。"
+            else -> {
+                val allFailed = listOf(failedCore, failedExt).filter { it.isNotBlank() }.joinToString("；")
+                "❌ 检测到定时阻塞风险：$allFailed"
+            }
         }
         return PreflightReport(
             allPassed = items.all { it.passed },

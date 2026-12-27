@@ -1,6 +1,8 @@
 package com.cybermate.app.data
 
 import android.content.Context
+import com.cybermate.app.model.AttachmentKind
+import com.cybermate.app.model.ChatAttachment
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.ChatSession
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,6 +145,29 @@ class ChatRepository(
         )
         if (idx >= 0) currentList[idx] = updatedSession else currentList[0] = updatedSession
         commitState(currentList, updatedSession.id)
+    }
+
+    @Synchronized
+    fun updateMessageAttachments(messageId: String, attachments: List<ChatAttachment>) {
+        val currentList = _sessions.value.toMutableList()
+        val activeId = _activeSessionId.value
+        val sIdx = currentList.indexOfFirst { it.id == activeId }
+        if (sIdx < 0) return
+        val session = currentList[sIdx]
+        val mIdx = session.messages.indexOfFirst { it.id == messageId }
+        if (mIdx < 0) return
+        val updatedMsgs = session.messages.toMutableList()
+        updatedMsgs[mIdx] = updatedMsgs[mIdx].copy(attachments = attachments)
+        currentList[sIdx] = session.copy(messages = updatedMsgs)
+        commitState(currentList, session.id)
+    }
+
+    fun findRecentImageAttachments(limit: Int = 6): List<ChatAttachment> {
+        return _messages.value
+            .asReversed()
+            .flatMap { it.attachments.asReversed() }
+            .filter { it.kind == AttachmentKind.IMAGE && it.localPath.isNotBlank() }
+            .take(limit.coerceIn(1, 20))
     }
 
     @Synchronized
