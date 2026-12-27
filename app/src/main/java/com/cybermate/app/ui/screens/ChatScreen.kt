@@ -172,6 +172,23 @@ fun ChatScreen(
         }
     }
 
+    val fallbackImageDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            showAttachStrip = false
+            scope.launch {
+                AttachmentHelper.prepareImage(context, uri).fold(
+                    onSuccess = { img ->
+                        localMediaError = null
+                        pendingImages.add(img)
+                    },
+                    onFailure = { err -> localMediaError = err.message }
+                )
+            }
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -661,6 +678,41 @@ fun ChatScreen(
                 if (!localMediaError.isNullOrBlank() && (localMediaError!!.contains("图片") || localMediaError!!.contains("相机"))) {
                     val accConnected = PermissionHelper.isAccessibilityEnabled(context) &&
                         CyberMateAccessibilityService.instance != null
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable {
+                                fallbackImageDocLauncher.launch(arrayOf("image/*"))
+                            }
+                        ) {
+                            Text(
+                                text = "📂 换系统文件选图",
+                                color = colors.textPrimary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        if (!accConnected) {
+                            Surface(
+                                color = colors.cyan.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(context) }
+                            ) {
+                                Text(
+                                    text = "⚡ 一键去开无障碍",
+                                    color = colors.cyan,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                     if (accConnected) {
                         Text(
                             text = "💡 替代路径：在相册打开图片停留后，点此直接「截屏读字」→",
@@ -671,20 +723,6 @@ fun ChatScreen(
                                 onSend("请帮我截屏读字并提取关键信息", emptyList(), emptyList())
                             }
                         )
-                    } else {
-                        Surface(
-                            color = colors.cyan.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(context) }
-                        ) {
-                            Text(
-                                text = "⚡ 一键去开无障碍（开启后可在相册打开图直接「截屏读字」）→",
-                                color = colors.cyan,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
                     }
                 }
             }

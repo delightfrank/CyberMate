@@ -241,7 +241,15 @@ class AutomationRepository(private val fileDir: File) {
                 return null
             }
             if (rule.triggerType == TriggerType.ONE_SHOT_TIME) {
-                updateRule(ruleId) { it.copy(enabled = false) }
+                val current = _rules.value
+                val idx = current.indexOfFirst { it.id == ruleId }
+                if (idx >= 0) {
+                    val updatedList = current.toMutableList().also {
+                        it[idx] = it[idx].copy(enabled = false, disabledReason = "一次性定时触发执行中")
+                    }
+                    _rules.value = updatedList
+                    persistRules(updatedList)
+                }
             }
         }
         return rule

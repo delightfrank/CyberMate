@@ -48,7 +48,7 @@ class CyberMateAccessibilityService : AccessibilityService() {
 
     fun captureScreenSummary(): String = captureScreenWithFingerprint().first
 
-    fun captureScreenWithFingerprint(): Pair<String, String> {
+    fun captureScreenWithFingerprint(maxItems: Int = 45): Pair<String, String> {
         val root = rootInActiveWindow
             ?: return "无法获取当前屏幕内容，请确认屏幕处于亮屏解锁状态。" to "none"
 
@@ -80,7 +80,8 @@ class CyberMateAccessibilityService : AccessibilityService() {
             nodes = ordered,
             appLabel = appLabel,
             screenWidth = metrics.widthPixels,
-            screenHeight = metrics.heightPixels
+            screenHeight = metrics.heightPixels,
+            maxItems = maxItems
         )
         val fp = ActionSafetyGuard.computeScreenFingerprint(pkg, ordered)
         return formatted to fp

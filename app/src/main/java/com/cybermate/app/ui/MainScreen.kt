@@ -488,15 +488,16 @@ fun MainScreen(app: CyberMateApp) {
             Box(modifier = Modifier.padding(innerPadding)) {
                 when (selectedTab) {
                     0 -> {
+                        val todayStats = UsageRepository.snapshotForToday(usageStats)
                         val todayCost = UsageRepository.estimateCostCny(
                             config.modelName,
-                            usageStats.todayPromptTokens,
-                            usageStats.todayCompletionTokens
+                            todayStats.todayPromptTokens,
+                            todayStats.todayCompletionTokens
                         )
                         val isOverBudget = todayCost >= config.dailyBudgetCny
                         val isLiteModeActive = com.cybermate.app.agent.AgentEngine.isLiteModeActive(config, todayCost)
-                        val todayUsageLabel = if (usageStats.todayRequests > 0) {
-                            "今日 ¥${UsageRepository.formatCny(todayCost)} · ${usageStats.todayRequests}次"
+                        val todayUsageLabel = if (todayStats.todayRequests > 0) {
+                            "今日 ¥${UsageRepository.formatCny(todayCost)} · ${todayStats.todayRequests}次"
                         } else ""
                         ChatScreen(
                             petState = petState,

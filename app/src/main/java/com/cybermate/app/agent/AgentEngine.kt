@@ -315,7 +315,7 @@ class AgentEngine(
     }
 
     private fun currentTodayCost(config: ApiConfig): Double {
-        val todayStats = usageRepository.stats.value
+        val todayStats = usageRepository.getTodaySnapshot()
         return UsageRepository.estimateCostCny(
             config.modelName,
             todayStats.todayPromptTokens,
@@ -328,8 +328,16 @@ class AgentEngine(
         conversation: List<OpenAiMessageDto>,
         isAutonomous: Boolean
     ): Result<ChatMessage> {
+        val todayCost = currentTodayCost(config)
+        if (isHardBudgetFuseTripped(config, todayCost)) {
+            return Result.failure(
+                IllegalStateException(
+                    "⛔ 已触发每日预算硬熔断（今日估算 ¥${UsageRepository.formatCny(todayCost)} / 预算 ¥${UsageRepository.formatCny(config.dailyBudgetCny)}）。如需继续请在「设置 → API 用量」调高预算或关闭硬熔断。"
+                )
+            )
+        }
         val latestUserQuery = conversation.lastOrNull { it.role == "user" }?.content.orEmpty()
-        val isLiteMode = isLiteModeActive(config, currentTodayCost(config))
+        val isLiteMode = isLiteModeActive(config, todayCost)
         val hasImagesInConversation = conversation.any {
             it.imageDataUrls.isNotEmpty() ||
                 it.content.orEmpty().contains("【图片") ||
@@ -382,7 +390,7 @@ class AgentEngine(
 
                 _streamingText.value = ""
                 _streamingReasoning.value = ""
-                val compactedMessages = compressStaleScreenSnapshots(workingMessages, keepLatest = 2)
+                val compactedMessages = compressStaleScreenSnapshots(workingMessages, keepLatest = 1)
                 val res = if (isAutonomous) {
                     openAiClient.chatCompletion(config, compactedMessages, tools, maxTokens = maxResponseTokens)
                 } else {
@@ -494,22 +502,22 @@ class AgentEngine(
                         delay(waitMs)
                         val service = CyberMateAccessibilityService.instance
                         if (service != null) {
-                            val (rawSummary, afterFp) = service.captureScreenWithFingerprint()
-                            val screenSummary = if (config.privacyMaskEnabled) {
-                                PrivacyGuard.maskSensitiveText(rawSummary)
-                            } else {
-                                rawSummary
-                            }
+                            val (rawSummary, afterFp) = service.captureScreenWithFingerprint(
+                                maxItems = if (isLiteMode) 30 else 45
+                            )
                             val screenUnchanged = a11yBefore != null && a11yBefore == afterFp && toolName != "wait_seconds"
                             if (screenUnchanged) {
                                 consecutiveUnchangedScreen += 1
+                                resultText = "$resultText\n⚠️ 屏幕状态与上一步完全一致（未重复回传控件树以节省 Token），可能未点中、被弹窗遮挡或需要滑动，请换用其他 #id、swipe_screen 或 tap_screen。"
                             } else {
                                 consecutiveUnchangedScreen = 0
+                                val screenSummary = if (config.privacyMaskEnabled) {
+                                    PrivacyGuard.maskSensitiveText(rawSummary)
+                                } else {
+                                    rawSummary
+                                }
+                                resultText = "$resultText\n\n[最新屏幕状态]\n$screenSummary"
                             }
-                            val changedHint = if (screenUnchanged) {
-                                "\n⚠️ 提示：操作后界面无明显变化，可能未点中、被弹窗遮挡或需要滑动，请换用其他 #id 或坐标。"
-                            } else ""
-                            resultText = "$resultText$changedHint\n\n[最新屏幕状态]\n$screenSummary"
                         }
                     } else {
                         consecutiveUnchangedScreen = 0
@@ -638,12 +646,6 @@ class AgentEngine(
         val activeRulesContext = automationRepository.buildActiveRulesPromptBlock()
         val matchedSkills = skillRepository.matchRelevantSkills(latestUserQuery, limit = 2)
         val skillsSummary = if (isLiteMode) "" else skillRepository.buildSkillsSummary()
-        val todayStats = usageRepository.stats.value
-        val todayCost = UsageRepository.estimateCostCny(
-            config.modelName,
-            todayStats.todayPromptTokens,
-            todayStats.todayCompletionTokens
-        )
         val quietRange = QuietHoursGuard.formatQuietRange(config.quietStartHour, config.quietEndHour)
         val inQuietNow = QuietHoursGuard.isInQuietHours(startHour = config.quietStartHour, endHour = config.quietEndHour)
         val dateFormat = SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.CHINA)
@@ -669,7 +671,7 @@ class AgentEngine(
             appendLine()
             appendLine(modeHint)
             if (isLiteMode) {
-                appendLine("【精简省流模式已自动启用】请直奔重点、回答精炼在 300 字内，避免重复罗列。")
+                appendLine("[省流模式] 直奔重点、精炼作答，避免重复罗列。")
             }
             appendLine()
             appendLine("【智能规划与执行准则】")
@@ -710,9 +712,6 @@ class AgentEngine(
             appendLine("- 电量: ${snap.batteryPct}% (${if (snap.isCharging) "充电中" else "未充电"})")
             appendLine("- 网络/声音: Wi-Fi ${if (snap.isWifiConnected) "已连接" else "未连接"} | 媒体音量 ${snap.mediaVolumePct}% | 响铃 ${snap.ringerModeLabel} | 勿扰 ${snap.dndModeLabel}")
             appendLine("- 屏幕亮度: ${snap.screenBrightnessPct}% | 系统下一闹钟: ${snap.nextAlarmLabel}")
-            if (todayCost >= config.dailyBudgetCny) {
-                appendLine("- ⚠️ 今日估算花费 ¥${UsageRepository.formatCny(todayCost)} 已超预算 ¥${UsageRepository.formatCny(config.dailyBudgetCny)}（${todayStats.todayRequests}次），请回复精炼简洁！")
-            }
             appendLine()
             if (matchedSkills.isNotEmpty()) {
                 appendLine("【命中现成技能，请优先用 run_skill】")
@@ -730,7 +729,7 @@ class AgentEngine(
                 appendLine()
             }
             if (isLiteMode) {
-                appendLine("【技能工坊】已省流折叠，如需查看或调用其他技能请调 list_skills。")
+                appendLine("【技能索引（可直接 run_skill）】${skillRepository.buildCompactSkillsIndex()}")
             } else {
                 appendLine("【技能工坊已安装技能（可通过 run_skill 调用）】")
                 appendLine(skillsSummary)
@@ -743,6 +742,9 @@ class AgentEngine(
     companion object {
         fun isLiteModeActive(config: ApiConfig, todayCostCny: Double): Boolean =
             config.forceLiteMode || (config.autoLiteModeOnBudget && todayCostCny >= config.dailyBudgetCny)
+
+        fun isHardBudgetFuseTripped(config: ApiConfig, todayCostCny: Double): Boolean =
+            config.hardBudgetFuseEnabled && todayCostCny >= config.dailyBudgetCny
 
         fun compactHistoryMessages(
             recent: List<ChatMessage>,
@@ -838,12 +840,12 @@ class AgentEngine(
 
         fun compressStaleScreenSnapshots(
             messages: List<OpenAiMessageDto>,
-            keepLatest: Int = 2
+            keepLatest: Int = 1
         ): List<OpenAiMessageDto> {
             val screenMarker = "[最新屏幕状态]"
             val screenIndices = messages.mapIndexedNotNull { idx, msg ->
                 val text = msg.content.orEmpty()
-                if (msg.role == "tool" && (text.contains(screenMarker) || text.startsWith("当前应用:"))) {
+                if (msg.role == "tool" && (text.contains(screenMarker) || text.startsWith("应用:") || text.startsWith("当前应用:"))) {
                     idx
                 } else {
                     null
@@ -857,7 +859,8 @@ class AgentEngine(
                 } else {
                     val original = msg.content.orEmpty()
                     val prefix = original.substringBefore(screenMarker).trim()
-                    val collapsed = if (prefix.isNotEmpty() && !original.startsWith("当前应用:")) {
+                    val isBareSnapshot = original.startsWith("应用:") || original.startsWith("当前应用:")
+                    val collapsed = if (prefix.isNotEmpty() && !isBareSnapshot) {
                         "$prefix\n[历史屏幕快照已折叠以节省上下文]"
                     } else {
                         "[历史屏幕快照已折叠以节省上下文]"
