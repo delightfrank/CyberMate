@@ -1,6 +1,8 @@
 package com.cybermate.app.agent
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.cybermate.app.accessibility.ActionSafetyGuard
 import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.accessibility.RiskLevel
@@ -8,6 +10,7 @@ import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.AutomationDiagnostics
 import com.cybermate.app.data.AutomationRepository
+import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.DeviceStatusHelper
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
@@ -45,6 +48,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -59,6 +63,7 @@ class ToolRegistry(
     private val petRepository: PetRepository,
     private val automationRepository: AutomationRepository,
     private val notificationRepository: NotificationRepository,
+    private val chatRepository: ChatRepository,
     private val skillRepository: SkillRepository,
     private val evolutionRepository: EvolutionRepository,
     private val planRepository: PlanRepository,
@@ -434,6 +439,15 @@ class ToolRegistry(
                 putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能 ID 或名称") }
             },
             required = listOf("skill_id_or_name")
+        ),
+        toolDef(
+            name = "read_image",
+            description = "【聊天图片识图 & OCR】读取用户在对话中通过相册或拍照发送的图片（默认读取最新一张，也可传入文件名或路径），运行本地离线中文 OCR + 二维码识别；若已配置视觉模型或支持多模态的主模型，还会结合视觉模型理解图片画面、图标与报错详情。无需无障碍权限即可使用。",
+            properties = buildJsonObject {
+                putJsonObject("image_path") { put("type", "string"); put("description", "可选：'latest'（默认，读取最新一张聊天图片）、图片文件名关键词，或附件本地路径") }
+                putJsonObject("question") { put("type", "string"); put("description", "可选：希望重点识别或分析的问题") }
+                putJsonObject("use_vision_model") { put("type", "boolean"); put("description", "可选：有视觉模型时是否同步发往视觉模型分析画面，默认 true") }
+            }
         ),
         toolDef(
             name = "capture_screen_ocr",
@@ -961,6 +975,11 @@ class ToolRegistry(
             "list_plans" -> planRepository.formatPlansSummary()
             "get_usage_stats" -> usageRepository.formatSummary(settingsRepository.getConfig().modelName)
             "verify_skill" -> verifySkillById(args.str("skill_id_or_name"))
+            "read_image" -> executeReadChatImage(
+                imagePathArg = args.str("image_path", "latest"),
+                question = args.str("question"),
+                useVisionModel = args["use_vision_model"]?.jsonPrimitive?.booleanOrNull ?: true
+            )
             "capture_screen_ocr" -> executeScreenCaptureAndOcr(
                 question = args.str("question"),
                 useVisionModel = args["use_vision_model"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -1049,6 +1068,93 @@ class ToolRegistry(
                 "【已激活自建技能「${skill.name}」(v${skill.version}, ${skill.type.label})】\n" +
                     "请严格按下列已渲染模板/操作步骤执行并给出最终结果：\n\n$rendered"
             }
+        }
+    }
+
+    private suspend fun executeReadChatImage(
+        imagePathArg: String,
+        question: String,
+        useVisionModel: Boolean
+    ): String {
+        val cfg = settingsRepository.getConfig()
+        val recentImages = chatRepository.findRecentImageAttachments(limit = 6)
+        val cleanArg = imagePathArg.trim()
+        val attachmentsDirCanonical = File(context.cacheDir, "attachments").canonicalPath
+
+        val matchedAttachment = when {
+            cleanArg.isBlank() || cleanArg.equals("latest", ignoreCase = true) -> recentImages.firstOrNull()
+            else -> recentImages.firstOrNull {
+                it.localPath == cleanArg || it.name.contains(cleanArg, ignoreCase = true)
+            }
+        }
+        val resolvedPath = matchedAttachment?.localPath ?: cleanArg
+        if (resolvedPath.isBlank()) {
+            return "当前会话中还没有上传图片。可请博士点击输入框左侧「+ -> 拍照识图 / 相册图片」发送图片后再试。"
+        }
+
+        val targetFile = File(resolvedPath)
+        val targetCanonical = runCatching { targetFile.canonicalPath }.getOrDefault("")
+        if (matchedAttachment == null && !targetCanonical.startsWith(attachmentsDirCanonical)) {
+            return "安全限制：仅允许读取当前对话的附件图片（请传入 'latest' 或图片名称）。"
+        }
+        if (!targetFile.exists()) {
+            return "未找到图片缓存文件（${targetFile.name} 可能已被系统清理），请博士重新发送该图片。"
+        }
+
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val bmp = BitmapFactory.decodeFile(targetFile.absolutePath, opts)
+            ?: return "无法解码图片文件：${matchedAttachment?.name ?: targetFile.name}"
+
+        return try {
+            val ocrResult = LocalVisionHelper.analyzeBitmap(bmp)
+            val ocrSummary = LocalVisionHelper.formatVisionSummary(
+                result = ocrResult,
+                includeCoords = true,
+                maskSensitive = cfg.privacyMaskEnabled
+            )
+            val sb = StringBuilder()
+            val label = matchedAttachment?.name ?: targetFile.name
+            sb.appendLine("读取聊天图片: $label (path=${targetFile.absolutePath})")
+            sb.appendLine(ocrSummary)
+
+            val visionCfg = if (useVisionModel) AttachmentHelper.resolveVisionApiConfig(cfg) else null
+            if (visionCfg != null) {
+                val dataUrl = LocalVisionHelper.encodeBitmapToDataUrl(bmp, maxDim = 1024, quality = 78)
+                val prompt = question.ifBlank {
+                    "请完整准确描述这张图片中的所有文字、数值、界面元素、报错信息或核心内容。"
+                }
+                val res = openAiClient.chatCompletion(
+                    config = visionCfg,
+                    messages = listOf(
+                        OpenAiMessageDto(
+                            role = "user",
+                            content = prompt,
+                            imageDataUrls = listOf(dataUrl)
+                        )
+                    ),
+                    tools = null
+                )
+                res.onSuccess { msg ->
+                    val rawVision = msg.content.orEmpty().trim()
+                    if (rawVision.isNotEmpty()) {
+                        val safeVision = if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(rawVision) else rawVision
+                        sb.appendLine("\n【视觉模型画面解析 (${visionCfg.modelName})】")
+                        sb.appendLine(safeVision)
+                    }
+                }.onFailure { err ->
+                    sb.appendLine("\n【视觉模型调用异常】${err.message ?: "未知错误"}（已保留本地离线 OCR 结果）")
+                }
+            } else if (AttachmentHelper.isLikelyTextOnlyModel(cfg.modelName)) {
+                sb.appendLine("\n（提示：当前主模型 ${cfg.modelName} 为纯文本模型，未配置辅助视觉模型，以上结果来自本地离线中文 OCR 与二维码识别引擎。）")
+            }
+
+            if (recentImages.size > 1) {
+                val others = recentImages.drop(1).take(4).joinToString("、") { it.name }
+                sb.appendLine("\n会话中更早的图片：$others")
+            }
+            sb.toString().trim()
+        } finally {
+            bmp.recycle()
         }
     }
 

@@ -35,3 +35,5 @@
 -dontwarn org.openjsse.**
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.zxing.**
+-keep class com.google.mlkit.vision.text.** { *; }
+-keep class com.google.mlkit.common.internal.** { *; }

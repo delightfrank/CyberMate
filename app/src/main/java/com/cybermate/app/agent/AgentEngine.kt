@@ -185,41 +185,38 @@ class AgentEngine(
 
         val config = settingsRepository.getConfig()
         val visionAugmentations = if (images.isNotEmpty()) {
-            buildImageContextAugmentation(config, cleanText, images)
+            val (augText, enrichedAttachments) = analyzeAttachedImages(config, cleanText, images, attachments)
+            chatRepository.updateMessageAttachments(userMsg.id, enrichedAttachments)
+            augText
         } else {
             ""
         }
         val primarySupportsVision = !AttachmentHelper.isLikelyTextOnlyModel(config.modelName)
         val recent = chatRepository.messages.value.takeLast(14)
-        val history = recent.mapIndexed { idx, msg ->
-            if (idx == recent.lastIndex && msg.id == userMsg.id) {
-                val fileSection = if (files.isNotEmpty()) {
-                    "\n\n" + files.joinToString("\n\n") { f ->
-                        "【用户上传文件：${f.name}】\n${f.content}"
-                    }
-                } else ""
-                OpenAiMessageDto(
-                    role = msg.role,
-                    content = msg.content + fileSection + visionAugmentations,
-                    imageDataUrls = if (primarySupportsVision) images.map { it.dataUrl } else emptyList()
-                )
-            } else {
-                OpenAiMessageDto(role = msg.role, content = msg.content)
-            }
-        }
+        val history = buildHistoryMessages(
+            recent = recent,
+            currentUserMsgId = userMsg.id,
+            visionAugmentations = visionAugmentations,
+            currentFiles = files,
+            currentImages = images,
+            primarySupportsVision = primarySupportsVision
+        )
         return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
             chatRepository.append(assistantMsg)
         }
     }
 
-    private suspend fun buildImageContextAugmentation(
+    private suspend fun analyzeAttachedImages(
         config: ApiConfig,
         userQuestion: String,
-        images: List<PreparedImage>
-    ): String {
+        images: List<PreparedImage>,
+        existingAttachments: List<ChatAttachment>
+    ): Pair<String, List<ChatAttachment>> {
+        _liveProgress.value = "正在离线识别图片文字与二维码..."
         val sb = StringBuilder()
         val primarySupportsVision = !AttachmentHelper.isLikelyTextOnlyModel(config.modelName)
         val visionCfg = if (!primarySupportsVision) AttachmentHelper.resolveVisionApiConfig(config) else null
+        var visionAnalysisText = ""
 
         if (!primarySupportsVision && visionCfg != null) {
             _liveProgress.value = "正在调用视觉模型 (${visionCfg.modelName}) 解析图片画面..."
@@ -237,41 +234,111 @@ class AgentEngine(
             visionRes.onSuccess { msg ->
                 val text = msg.content.orEmpty().trim()
                 if (text.isNotEmpty()) {
-                    val safe = if (config.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(text) else text
+                    visionAnalysisText = if (config.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(text) else text
                     sb.appendLine("\n\n【辅助视觉模型画面解析 (${visionCfg.modelName})】")
-                    sb.appendLine(safe)
+                    sb.appendLine(visionAnalysisText)
                 }
             }.onFailure { err ->
-                sb.appendLine("\n\n【辅助视觉模型调用失败】${err.message ?: "未知错误"}（已降级为本地离线 OCR）")
+                val errMsg = err.message ?: "未知错误"
+                sb.appendLine("\n\n【辅助视觉模型调用失败】$errMsg（已降级为本地离线 OCR）")
             }
         }
 
+        val perImageSummaries = linkedMapOf<String, String>()
         images.forEachIndexed { idx, img ->
-            val localRes = runCatching { LocalVisionHelper.analyzeImageFile(img.localPath) }.getOrNull()
-            if (localRes != null) {
-                val summary = LocalVisionHelper.formatVisionSummary(
-                    result = localRes,
-                    includeCoords = false,
-                    maskSensitive = config.privacyMaskEnabled
-                )
-                sb.appendLine("\n\n【图片${idx + 1} (${img.name}) 本地离线 OCR 与二维码识别】")
-                sb.appendLine(summary)
+            val summary = runCatching { LocalVisionHelper.analyzeImageFile(img.localPath) }.fold(
+                onSuccess = { localRes ->
+                    if (localRes == null) {
+                        "无法解码本地图片文件：${img.localPath}"
+                    } else {
+                        LocalVisionHelper.formatVisionSummary(
+                            result = localRes,
+                            includeCoords = false,
+                            maskSensitive = config.privacyMaskEnabled
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    "离线识图异常：${err.message ?: err::class.java.simpleName}"
+                }
+            )
+            val fullSummary = if (visionAnalysisText.isNotBlank() && images.size == 1) {
+                "$summary\n\n[视觉解析]\n$visionAnalysisText"
+            } else {
+                summary
             }
+            perImageSummaries[img.localPath] = fullSummary.take(3000)
+            sb.appendLine("\n\n【图片${idx + 1} (${img.name}, path=${img.localPath}) 本地离线 OCR 与二维码识别】")
+            sb.appendLine(summary)
         }
 
         if (!primarySupportsVision && visionCfg == null) {
             sb.appendLine("\n（提示：当前主模型 ${config.modelName} 为纯文本模型，以上内容由本地离线中文 OCR 与二维码识别引擎提取；若遇到无文字的纯照片细节需要理解，可在「设置」中选填辅助视觉模型。）")
         }
-        return sb.toString()
+
+        val updatedAttachments = existingAttachments.map { att ->
+            if (att.kind == AttachmentKind.IMAGE && att.localPath in perImageSummaries) {
+                att.copy(previewText = perImageSummaries[att.localPath].orEmpty())
+            } else {
+                att
+            }
+        }
+        return sb.toString() to updatedAttachments
+    }
+
+    private fun buildHistoryMessages(
+        recent: List<ChatMessage>,
+        currentUserMsgId: String?,
+        visionAugmentations: String,
+        currentFiles: List<PreparedFile>,
+        currentImages: List<PreparedImage>,
+        primarySupportsVision: Boolean
+    ): List<OpenAiMessageDto> {
+        return recent.mapIndexed { idx, msg ->
+            val isCurrentTurn = currentUserMsgId != null && idx == recent.lastIndex && msg.id == currentUserMsgId
+            if (isCurrentTurn) {
+                val fileSection = if (currentFiles.isNotEmpty()) {
+                    "\n\n" + currentFiles.joinToString("\n\n") { f ->
+                        "【用户上传文件：${f.name}】\n${f.content}"
+                    }
+                } else ""
+                OpenAiMessageDto(
+                    role = msg.role,
+                    content = msg.content + fileSection + visionAugmentations,
+                    imageDataUrls = if (primarySupportsVision) currentImages.map { it.dataUrl } else emptyList()
+                )
+            } else if (msg.role == "user" && msg.attachments.isNotEmpty()) {
+                val attachNotes = msg.attachments.joinToString("\n\n") { att ->
+                    when (att.kind) {
+                        AttachmentKind.IMAGE -> {
+                            val ocrBody = att.previewText.ifBlank { "（尚未完成识别，可调用 read_image(image_path=\"${att.localPath}\") 立即识图）" }
+                            "【历史附带图片：${att.name} | path=${att.localPath}】\n$ocrBody"
+                        }
+                        AttachmentKind.FILE -> {
+                            "【历史附带文件：${att.name}】${att.previewText}"
+                        }
+                    }
+                }
+                OpenAiMessageDto(role = msg.role, content = "${msg.content}\n\n$attachNotes")
+            } else {
+                OpenAiMessageDto(role = msg.role, content = msg.content)
+            }
+        }
     }
 
     suspend fun regenerateLastReply(): Result<ChatMessage> {
         chatRepository.removeLastAssistantAndGetLastUserPrompt()
             ?: return Result.failure(IllegalStateException("没有可重试的上一条提问"))
         val config = settingsRepository.getConfig()
-        val history = chatRepository.messages.value.takeLast(14).map {
-            OpenAiMessageDto(role = it.role, content = it.content)
-        }
+        val recent = chatRepository.messages.value.takeLast(14)
+        val history = buildHistoryMessages(
+            recent = recent,
+            currentUserMsgId = null,
+            visionAugmentations = "",
+            currentFiles = emptyList(),
+            currentImages = emptyList(),
+            primarySupportsVision = false
+        )
         return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
             chatRepository.append(assistantMsg)
         }
@@ -588,7 +655,7 @@ class AgentEngine(
             appendLine("   - 启动应用调用 open_app（已内置 B站/微信/小红书/网易云/高德等常用别名）；若找不到先调 list_installed_apps 核对真实名称。")
             appendLine("   - 每次 open_app / click_node / input_text / swipe_screen 后系统都会自动附带 [最新屏幕状态]（含 #id 编号、控件类型、[可点]/[可输入]、id 与坐标），无需再多余调用 read_screen。")
             appendLine("   - 点击控件优先用 click_node(node_id)，比按文字更准确；输入搜索词优先用 input_text(text=..., node_id=..., submit=true) 一步输入并自动回车搜索。")
-            appendLine("   - 视觉与识图通道：系统已内置离线中文 OCR 与二维码识别！用户发照片/截图时会自动附带 OCR/二维码结果；需要读取当前屏幕像素、图片、验证码、二维码或 WebView/无控件树画面时，请调用 capture_screen_ocr，不要声称自己没有视觉能力。")
+            appendLine("   - 视觉与识图通道：系统已内置离线中文 OCR 与二维码识别！用户通过相册/拍照发图时会自动提取文字并附带在输入与历史中；你也随时可调用 `read_image(image_path=\"latest\")` 主动读取聊天图片做二次 OCR/视觉解析，或调用 `capture_screen_ocr` 对当前屏幕实时截屏识字（无需无障碍也能用 `read_image` 读聊天图片！）。")
             appendLine("   - 遇到开屏广告、更新提示或权限引导弹窗时，优先点击「跳过 / 关闭 / 暂不 / 取消」；若返回控件树为空且给出坐标回退指引，改用 tap_screen / swipe_screen 或调用 capture_screen_ocr 获取带坐标文字。")
             appendLine("   - 如果连续 2 次提示界面无明显变化，换用其他 #id、swipe_screen 滑动或 tap_screen(x, y)，不要原地死循环。")
             appendLine("3. 安全与诚实原则：高危敏感操作会弹出卡片请博士选择「这次允许 / 以后都允许」，未获授权绝不强行执行；严禁假称已删除记忆或已设好闹钟却未得到工具成功回执。")

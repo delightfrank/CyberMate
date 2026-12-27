@@ -1049,6 +1049,7 @@ private fun ChatGptMessageItem(
     val isUser = message.role == "user"
     var showTools by remember { mutableStateOf(false) }
     var showReasoning by remember { mutableStateOf(false) }
+    var showImageOcr by remember(message.id) { mutableStateOf(false) }
     var actionHint by remember(message.id) { mutableStateOf<String?>(null) }
 
     if (isUser) {
@@ -1065,21 +1066,77 @@ private fun ChatGptMessageItem(
                     if (message.attachments.isNotEmpty()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(bottom = 6.dp)
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 6.dp)
                         ) {
                             message.attachments.forEach { att ->
                                 Surface(
                                     color = colors.surface,
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    val icon = if (att.kind == AttachmentKind.IMAGE) "🖼️" else "📄"
-                                    Text(
-                                        text = "$icon ${att.name.take(16)}",
-                                        fontSize = 11.sp,
-                                        color = colors.cyan,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
+                                    if (att.kind == AttachmentKind.IMAGE && att.localPath.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(4.dp)
+                                        ) {
+                                            AsyncImage(
+                                                model = File(att.localPath),
+                                                contentDescription = att.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = att.name.take(14),
+                                                fontSize = 11.sp,
+                                                color = colors.cyan,
+                                                modifier = Modifier.padding(end = 4.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = ComposerIcons.Document,
+                                                contentDescription = null,
+                                                tint = colors.cyan,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = att.name.take(16),
+                                                fontSize = 11.sp,
+                                                color = colors.cyan
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+                        }
+                        val ocrPreviews = message.attachments
+                            .filter { it.kind == AttachmentKind.IMAGE && it.previewText.isNotBlank() }
+                        if (ocrPreviews.isNotEmpty()) {
+                            Text(
+                                text = "🔍 离线识图回执（${if (showImageOcr) "收起" else "查看提取文本"}）",
+                                fontSize = 11.sp,
+                                color = colors.cyan,
+                                modifier = Modifier
+                                    .clickable { showImageOcr = !showImageOcr }
+                                    .padding(bottom = 4.dp)
+                            )
+                            AnimatedVisibility(visible = showImageOcr) {
+                                Text(
+                                    text = ocrPreviews.joinToString("\n\n") { "【${it.name}】\n${it.previewText}" }.take(1200),
+                                    fontSize = 11.sp,
+                                    color = colors.textSecondary,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                )
                             }
                         }
                     }

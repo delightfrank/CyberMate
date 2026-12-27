@@ -17,6 +17,7 @@ import com.google.zxing.common.HybridBinarizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 
@@ -31,7 +32,8 @@ data class LocalVisionResult(
     val lines: List<OcrLineBlock>,
     val qrCodes: List<String>,
     val imageWidth: Int,
-    val imageHeight: Int
+    val imageHeight: Int,
+    val ocrError: String? = null
 )
 
 object LocalVisionHelper {
@@ -61,7 +63,7 @@ object LocalVisionHelper {
         }
         val needRecycleSoft = softBitmap !== bitmap
         try {
-            val lines = runMlKitOcr(softBitmap)
+            val (lines, ocrError) = runMlKitOcr(softBitmap)
             val qrCodes = decodeBarcodes(softBitmap)
             val fullText = lines.joinToString("\n") { it.text }.trim()
             LocalVisionResult(
@@ -69,7 +71,8 @@ object LocalVisionHelper {
                 lines = lines,
                 qrCodes = qrCodes,
                 imageWidth = softBitmap.width,
-                imageHeight = softBitmap.height
+                imageHeight = softBitmap.height,
+                ocrError = ocrError
             )
         } finally {
             if (needRecycleSoft) softBitmap.recycle()
@@ -113,7 +116,9 @@ object LocalVisionHelper {
             }
         }
 
-        if (result.lines.isEmpty()) {
+        if (!result.ocrError.isNullOrBlank()) {
+            sb.appendLine("【本地离线 OCR 异常】${result.ocrError}")
+        } else if (result.lines.isEmpty()) {
             sb.appendLine("【本地离线 OCR 文字识别】未检测到清晰文字。")
         } else {
             sb.appendLine("【本地离线 OCR 文字识别（共 ${result.lines.size} 行）】")
@@ -132,29 +137,34 @@ object LocalVisionHelper {
         return sb.toString().trim()
     }
 
-    private suspend fun runMlKitOcr(bitmap: Bitmap): List<OcrLineBlock> =
-        suspendCancellableCoroutine { cont ->
-            val input = InputImage.fromBitmap(bitmap, 0)
-            recognizer.process(input)
-                .addOnSuccessListener { visionText ->
-                    val out = mutableListOf<OcrLineBlock>()
-                    visionText.textBlocks.forEach { block ->
-                        block.lines.forEach { line ->
-                            val raw = line.text.trim()
-                            if (raw.isNotEmpty()) {
-                                val box = line.boundingBox
-                                val cx = box?.centerX() ?: 0
-                                val cy = box?.centerY() ?: 0
-                                out.add(OcrLineBlock(text = raw, centerX = cx, centerY = cy))
+    private suspend fun runMlKitOcr(bitmap: Bitmap): Pair<List<OcrLineBlock>, String?> {
+        val result = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<Pair<List<OcrLineBlock>, String?>> { cont ->
+                val input = InputImage.fromBitmap(bitmap, 0)
+                recognizer.process(input)
+                    .addOnSuccessListener { visionText ->
+                        val out = mutableListOf<OcrLineBlock>()
+                        visionText.textBlocks.forEach { block ->
+                            block.lines.forEach { line ->
+                                val raw = line.text.trim()
+                                if (raw.isNotEmpty()) {
+                                    val box = line.boundingBox
+                                    val cx = box?.centerX() ?: 0
+                                    val cy = box?.centerY() ?: 0
+                                    out.add(OcrLineBlock(text = raw, centerX = cx, centerY = cy))
+                                }
                             }
                         }
+                        if (cont.isActive) cont.resume(out to null)
                     }
-                    if (cont.isActive) cont.resume(out)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume(emptyList())
-                }
+                    .addOnFailureListener { err ->
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+                        if (cont.isActive) cont.resume(emptyList<OcrLineBlock>() to msg)
+                    }
+            }
         }
+        return result ?: (emptyList<OcrLineBlock>() to "本地 OCR 识别超时（12s）")
+    }
 
     private fun decodeBarcodes(bitmap: Bitmap): List<String> {
         val longest = maxOf(bitmap.width, bitmap.height)
