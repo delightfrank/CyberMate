@@ -141,6 +141,11 @@ class PlanRepository(private val file: File) {
         if (file.exists()) file.delete()
     }
 
+    @Synchronized
+    fun restorePlans(list: List<AgentPlan>) {
+        saveList(list)
+    }
+
     fun buildActivePlanPromptBlock(): String = formatActivePlanBlock(_plans.value)
 
     fun formatPlansSummary(): String {

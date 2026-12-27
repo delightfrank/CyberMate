@@ -11,10 +11,12 @@ import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AppAliasMatcher
 import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.AutomationRepository
+import com.cybermate.app.data.BackupManager
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.NotificationDispatchResult
+import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SkillRepository
@@ -23,6 +25,7 @@ import com.cybermate.app.data.UsageStats
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.AutomationRule
+import com.cybermate.app.model.CapturedNotification
 import com.cybermate.app.model.ChatAttachment
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.CustomSkill
@@ -1499,5 +1502,154 @@ class CyberMateCoreTest {
         // Once final execution succeeds & disables rule, memory cascades to expired
         autoRepo.recordExecution(rule.id, rule.name, success = true, summary = "已送达")
         assertTrue(memRepo.memories.value.first().isExpired())
+    }
+
+    @Test
+    fun privacyGuard_tieredMaskingPreservesOtpWhenExemptedButMasksFinancialIds() {
+        val sample = "验证码：482910，手机号13812345678，身份证110101199001011234，银行卡6222021001112223334"
+
+        val strict = PrivacyGuard.maskSensitiveText(sample, maskOtpAndPhone = true)
+        assertTrue(strict.contains("[已脱敏验证码]"))
+        assertFalse(strict.contains("482910"))
+        assertFalse(strict.contains("13812345678"))
+        assertFalse(strict.contains("19900101"))
+        assertFalse(strict.contains("2100111"))
+
+        val userImageMode = PrivacyGuard.maskSensitiveText(sample, maskOtpAndPhone = false)
+        assertTrue(userImageMode.contains("482910"))
+        assertTrue(userImageMode.contains("13812345678"))
+        assertFalse(userImageMode.contains("19900101"))
+        assertFalse(userImageMode.contains("2100111"))
+    }
+
+    @Test
+    fun automationRepository_eventCooldownBlocksBurstWithinWindow() {
+        val tempDir = File.createTempFile("cooldown_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = AutomationRepository(tempDir)
+        val t0 = 1_700_000_000_000L
+        val rule = repo.addRule(
+            AutomationRule(
+                id = "r_notif_cd",
+                name = "快递通知监控",
+                triggerType = TriggerType.NOTIFICATION_RECEIVED,
+                triggerValue = "取件码",
+                actionPrompt = "提取通知",
+                cooldownMinutes = 5,
+                lastRunAt = t0
+            )
+        )
+
+        // Within 5m cooldown -> blocked
+        assertNull(repo.tryBeginExecution(rule.id, isTestRun = false, nowMillis = t0 + 120_000L))
+        // Manual test run bypasses cooldown
+        val testRun = repo.tryBeginExecution(rule.id, isTestRun = true, nowMillis = t0 + 120_000L)
+        assertNotNull(testRun)
+        repo.finishExecution(rule.id)
+
+        // After 5m cooldown -> allowed
+        val allowed = repo.tryBeginExecution(rule.id, isTestRun = false, nowMillis = t0 + 6 * 60_000L)
+        assertNotNull(allowed)
+        repo.finishExecution(rule.id)
+    }
+
+    @Test
+    fun backupManager_exportsAndRestoresAllRepositoriesWithoutSecrets() {
+        val srcDir = File.createTempFile("backup_src", "").apply {
+            delete(); mkdirs(); deleteOnExit()
+        }
+        val dstDir = File.createTempFile("backup_dst", "").apply {
+            delete(); mkdirs(); deleteOnExit()
+        }
+        val srcMem = MemoryRepository(srcDir)
+        val srcAuto = AutomationRepository(srcDir)
+        val srcSkill = SkillRepository(File(srcDir, "skills.json"))
+        val srcEvo = EvolutionRepository(File(srcDir, "evo.json"))
+        val srcPlan = PlanRepository(File(srcDir, "plans.json"))
+
+        srcMem.updateProfileField("frequentPlaces", "上海", reason = "城市")
+        srcMem.addMemory("美式不加糖", MemoryCategory.PREFERENCE)
+        srcAuto.addRule(AutomationRule("r_b1", "早报", triggerType = TriggerType.DAILY_TIME, triggerValue = "08:30", actionPrompt = "新闻"))
+        srcSkill.createOrUpdateSkill("天气测试", "查天气", SkillType.PROMPT_TOOL, "city", "查 {{city}}")
+        srcEvo.addLesson(LessonCategory.ACTION_TIP, "优先用快轨道")
+        srcPlan.createPlan("出行清单", listOf("查天气", "买车票"))
+
+        val jsonStr = BackupManager.exportJson("0.14.0", srcMem, srcAuto, srcSkill, srcEvo, srcPlan)
+        assertFalse(jsonStr.contains("apiKey", ignoreCase = true))
+        assertTrue(jsonStr.contains("美式不加糖"))
+        assertTrue(jsonStr.contains("上海"))
+
+        val dstMem = MemoryRepository(dstDir)
+        val dstAuto = AutomationRepository(dstDir)
+        val dstSkill = SkillRepository(File(dstDir, "skills.json"))
+        val dstEvo = EvolutionRepository(File(dstDir, "evo.json"))
+        val dstPlan = PlanRepository(File(dstDir, "plans.json"))
+
+        val restored = BackupManager.importJson(jsonStr, dstMem, dstAuto, dstSkill, dstEvo, dstPlan)
+        assertTrue(restored.isSuccess)
+        val summary = restored.getOrThrow()
+        assertEquals(1, summary.memoryCount)
+        assertEquals(1, summary.lessonCount)
+        assertEquals(1, summary.planCount)
+        assertEquals("上海", dstMem.profile.value.frequentPlaces)
+        assertTrue(dstMem.memories.value.any { it.content == "美式不加糖" })
+        assertTrue(dstAuto.rules.value.any { it.id == "r_b1" })
+        assertNotNull(dstSkill.findByNameOrId("天气测试"))
+        assertEquals("出行清单", dstPlan.plans.value.first().goal)
+    }
+
+    @Test
+    fun toolRegistry_routesNativeAlarmAndCalendarTools() {
+        val allNames = listOf(
+            "get_device_status", "save_memory", "update_user_profile", "delete_memory",
+            "list_memories_and_profile", "send_notification", "create_automation_rule",
+            "list_automation_rules", "run_skill", "list_skills", "get_usage_stats",
+            "set_system_alarm", "add_calendar_event", "read_screen"
+        ).map {
+            OpenAiToolDefDto(function = OpenAiFunctionDefDto(it, "d", JsonObject(emptyMap())))
+        }
+
+        val alarmQueryTools = ToolRegistry.selectToolsForContext(
+            allTools = allNames,
+            queryText = "帮我设一个明早7点的系统闹钟，顺便加到日历日程里",
+            hasImagesInConversation = false,
+            hasGuiHistory = false,
+            isLiteMode = false,
+            isAutonomous = false
+        ).map { it.function.name }
+        assertTrue("set_system_alarm" in alarmQueryTools)
+        assertTrue("add_calendar_event" in alarmQueryTools)
+        assertFalse("read_screen" in alarmQueryTools)
+    }
+
+    @Test
+    fun openAiClient_parsesTranscriptionJsonAndSelectsDefaultSttModel() {
+        val sfCfg = ApiConfig(baseUrl = "https://api.siliconflow.cn/v1", sttModelName = "")
+        assertEquals("FunAudioLLM/SenseVoiceSmall", OpenAiClient.resolveSttModelName(sfCfg))
+
+        val oaiCfg = ApiConfig(baseUrl = "https://api.openai.com/v1", sttModelName = "")
+        assertEquals("whisper-1", OpenAiClient.resolveSttModelName(oaiCfg))
+
+        val customCfg = oaiCfg.copy(sttModelName = "whisper-large-v3")
+        assertEquals("whisper-large-v3", OpenAiClient.resolveSttModelName(customCfg))
+
+        val parsed = OpenAiClient.parseTranscriptionResponse("""{"text":"  帮我设明天八点叫醒  "}""")
+        assertEquals("帮我设明天八点叫醒", parsed)
+    }
+
+    @Test
+    fun notificationRepository_filtersRecentPickupCodesForBriefing() {
+        val now = 1_700_000_000_000L
+        val items = listOf(
+            CapturedNotification("n1", "pkg.cainiao", "菜鸟", "快递", "取件码 12-3-456", NotificationTag.PICKUP_CODE, "12-3-456", now - 2 * 3_600_000L),
+            CapturedNotification("n2", "pkg.wx", "微信", "群消息", "晚上吃什么", NotificationTag.MESSAGE, null, now - 1 * 3_600_000L),
+            CapturedNotification("n3", "pkg.sf", "顺丰", "旧快递", "取件码 99-8-777", NotificationTag.PICKUP_CODE, "99-8-777", now - 72 * 3_600_000L)
+        )
+        val filtered = NotificationRepository.filterRecentPickupCodes(items, hours = 24, nowMillis = now)
+        assertEquals(1, filtered.size)
+        assertEquals("n1", filtered.first().id)
     }
 }

@@ -358,6 +358,15 @@ class MemoryRepository(private val dir: File) {
         if (profileFile.exists()) profileFile.delete()
     }
 
+    @Synchronized
+    fun restoreFromBackup(profile: UserProfile, memories: List<MemoryItem>) {
+        val restoredProfile = profile.copy(updatedAt = System.currentTimeMillis())
+        _profile.value = restoredProfile
+        _memories.value = memories
+        persistProfile(restoredProfile)
+        persistMemories(memories)
+    }
+
     fun formatAuditSnapshot(): String {
         val p = _profile.value
         val mems = _memories.value

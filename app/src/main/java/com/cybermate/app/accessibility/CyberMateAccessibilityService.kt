@@ -300,6 +300,15 @@ class CyberMateAccessibilityService : AccessibilityService() {
         return if (ok) "已执行系统操作：$actionName" else "系统操作执行失败：$actionName"
     }
 
+    fun dismissNotificationShade(): Boolean {
+        val actionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
+        } else {
+            GLOBAL_ACTION_BACK
+        }
+        return performGlobalAction(actionCode)
+    }
+
     private fun collectNodes(
         node: AccessibilityNodeInfo?,
         inheritedClickable: Boolean,

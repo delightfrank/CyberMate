@@ -92,6 +92,11 @@ class EvolutionRepository(private val file: File) {
         saveList(emptyList())
     }
 
+    @Synchronized
+    fun restoreLessons(list: List<EvolutionLesson>) {
+        saveList(list.take(40))
+    }
+
     fun buildPlaybookContext(maxItems: Int = 12): String =
         formatPlaybookBlock(_lessons.value, maxItems)
 

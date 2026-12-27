@@ -103,7 +103,8 @@ object LocalVisionHelper {
     fun formatVisionSummary(
         result: LocalVisionResult,
         includeCoords: Boolean = false,
-        maskSensitive: Boolean = true
+        maskSensitive: Boolean = true,
+        maskOtpAndPhone: Boolean = true
     ): String {
         val sb = StringBuilder()
         sb.appendLine("图像分辨率: ${result.imageWidth}x${result.imageHeight}")
@@ -111,7 +112,7 @@ object LocalVisionHelper {
         if (result.qrCodes.isNotEmpty()) {
             sb.appendLine("【二维码 / 条形码识别】")
             result.qrCodes.forEachIndexed { idx, code ->
-                val clean = if (maskSensitive) PrivacyGuard.maskSensitiveText(code) else code
+                val clean = if (maskSensitive) PrivacyGuard.maskSensitiveText(code, maskOtpAndPhone) else code
                 sb.appendLine("${idx + 1}. $clean")
             }
         }
@@ -123,7 +124,7 @@ object LocalVisionHelper {
         } else {
             sb.appendLine("【本地离线 OCR 文字识别（共 ${result.lines.size} 行）】")
             result.lines.take(80).forEach { line ->
-                val text = if (maskSensitive) PrivacyGuard.maskSensitiveText(line.text) else line.text
+                val text = if (maskSensitive) PrivacyGuard.maskSensitiveText(line.text, maskOtpAndPhone) else line.text
                 if (includeCoords) {
                     sb.appendLine("- \"$text\" @(${line.centerX},${line.centerY})")
                 } else {

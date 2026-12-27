@@ -44,6 +44,8 @@ class SettingsRepository(private val context: Context) {
         val VISION_BASE_URL = stringPreferencesKey("vision_base_url")
         val VISION_API_KEY = stringPreferencesKey("vision_api_key")
         val VISION_MODEL_NAME = stringPreferencesKey("vision_model_name")
+        val EXEMPT_USER_IMAGE_OTP_MASK = booleanPreferencesKey("exempt_user_image_otp_mask")
+        val STT_MODEL_NAME = stringPreferencesKey("stt_model_name")
         val QUIET_BYPASS_WHEN_SCREEN_ON = booleanPreferencesKey("quiet_bypass_when_screen_on")
         val DAILY_BUDGET_CNY = doublePreferencesKey("daily_budget_cny")
         val AUTO_LITE_MODE_ON_BUDGET = booleanPreferencesKey("auto_lite_mode_on_budget")
@@ -86,6 +88,8 @@ class SettingsRepository(private val context: Context) {
             visionBaseUrl = prefs[Keys.VISION_BASE_URL] ?: "",
             visionApiKey = SecretVault.decrypt(prefs[Keys.VISION_API_KEY] ?: ""),
             visionModelName = prefs[Keys.VISION_MODEL_NAME] ?: "",
+            exemptUserImageOtpMask = prefs[Keys.EXEMPT_USER_IMAGE_OTP_MASK] ?: true,
+            sttModelName = prefs[Keys.STT_MODEL_NAME] ?: "",
             quietBypassWhenScreenOn = prefs[Keys.QUIET_BYPASS_WHEN_SCREEN_ON] ?: true,
             dailyBudgetCny = (prefs[Keys.DAILY_BUDGET_CNY] ?: 2.0).coerceIn(0.1, 100.0),
             autoLiteModeOnBudget = prefs[Keys.AUTO_LITE_MODE_ON_BUDGET] ?: true,
@@ -121,6 +125,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VISION_BASE_URL] = config.visionBaseUrl.trim().trimEnd('/')
             prefs[Keys.VISION_API_KEY] = SecretVault.encrypt(config.visionApiKey.trim())
             prefs[Keys.VISION_MODEL_NAME] = config.visionModelName.trim()
+            prefs[Keys.EXEMPT_USER_IMAGE_OTP_MASK] = config.exemptUserImageOtpMask
+            prefs[Keys.STT_MODEL_NAME] = config.sttModelName.trim()
             prefs[Keys.QUIET_BYPASS_WHEN_SCREEN_ON] = config.quietBypassWhenScreenOn
             prefs[Keys.DAILY_BUDGET_CNY] = config.dailyBudgetCny.coerceIn(0.1, 100.0)
             prefs[Keys.AUTO_LITE_MODE_ON_BUDGET] = config.autoLiteModeOnBudget

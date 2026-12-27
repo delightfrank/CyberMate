@@ -236,7 +236,9 @@ class AgentEngine(
             visionRes.onSuccess { msg ->
                 val text = msg.content.orEmpty().trim()
                 if (text.isNotEmpty()) {
-                    visionAnalysisText = if (config.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(text) else text
+                    visionAnalysisText = if (config.privacyMaskEnabled) {
+                        PrivacyGuard.maskSensitiveText(text, maskOtpAndPhone = !config.exemptUserImageOtpMask)
+                    } else text
                     sb.appendLine("\n\n【辅助视觉模型画面解析 (${visionCfg.modelName})】")
                     sb.appendLine(visionAnalysisText)
                 }
@@ -256,7 +258,8 @@ class AgentEngine(
                         LocalVisionHelper.formatVisionSummary(
                             result = localRes,
                             includeCoords = false,
-                            maskSensitive = config.privacyMaskEnabled
+                            maskSensitive = config.privacyMaskEnabled,
+                            maskOtpAndPhone = !config.exemptUserImageOtpMask
                         )
                     }
                 },
@@ -676,7 +679,7 @@ class AgentEngine(
             appendLine()
             appendLine("【智能规划与执行准则】")
             if (isLiteMode) {
-                appendLine("1. 遵守诚实原则与上方规则真相源；日历锚点: 今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel，相对日期先折算精确 YYYY-MM-DD HH:mm。")
+                appendLine("1. 遵守诚实原则与上方规则真相源；日历锚点: 今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel，相对日期先折算精确 YYYY-MM-DD HH:mm；强叫醒用 set_system_alarm，重要日程可调 add_calendar_event。")
                 appendLine("2. 用户要办的事直接调用工具落地并给客观回执；EVENT 记忆带 expires_at/related_rule_id；高危操作交由确认卡片决定。")
                 if (hasGuiTools) {
                     appendLine("3. 屏幕操控用 click_node(#id)/input_text/swipe_screen，每步会自动回传新屏幕，连续无变化立即换策略。")
@@ -698,7 +701,7 @@ class AgentEngine(
                 appendLine("   - 日历锚点：今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel。")
                 appendLine("   - 定时任务是否有效一律以【当前生效自动化规则（系统实时真相源）】为准！若长期记忆中仍残存旧的「当前已设闹钟/叫醒」而真相源列表中不存在，视为已失效，严禁对用户声称仍然有效，并主动调用 delete_memory 清除过期记忆；新建一次性定时也不需要再写入永久 FACT 记忆。")
                 appendLine("   - 遇到“明天”“后天”“8号”或深夜提到“明早”时，必须在回复或创建规则前明确折算成精确 YYYY-MM-DD HH:mm 并主动确认一遍，防止差一天误操作！")
-                appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm。")
+                appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm；若用户要“一定响铃叫醒”，优先用 set_system_alarm 写入系统闹钟兜底，重要日程可同步调 add_calendar_event。")
                 appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange，亮屏例外=${if (config.quietBypassWhenScreenOn) "开" else "关"}" else "关闭"}），非紧急提醒禁止在对方入睡后反复弹窗打扰。")
                 appendLine("5. 记忆主权、计划与自检：写 EVENT/临时定时记忆传 expires_at/related_rule_id（到期自动休眠）；复杂任务先 create_plan 并逐步 update_plan_step；自研技能后调用 verify_skill 验证用例。")
                 appendLine("6. 一次到位、少空转：用户要办的事（设提醒、读图、查信息、开应用）直接调用工具落地并给出简明客观回执，不要连发长篇诊断却不下手；对音量/亮度等易被外部调节的状态，只陈述调用时结果，不承诺后续永久不变。")

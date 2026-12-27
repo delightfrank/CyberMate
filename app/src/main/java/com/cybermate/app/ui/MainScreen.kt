@@ -51,6 +51,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +77,8 @@ import com.cybermate.app.agent.ConfirmationDecision
 import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.AutomationDiagnostics
+import com.cybermate.app.data.BackupManager
+import com.cybermate.app.data.NotificationRepository
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PreparedFile
 import com.cybermate.app.data.PreparedImage
@@ -133,8 +136,19 @@ fun MainScreen(app: CyberMateApp) {
     val streamingReasoning by app.agentEngine.streamingReasoning.collectAsState()
     val evolutionNotice by app.agentEngine.latestEvolutionNotice.collectAsState()
     val config by app.settingsRepository.configFlow.collectAsState(initial = ApiConfig())
+    val incomingShare by app.incomingShare.collectAsState()
     val colors = AppTheme.colors
     val voiceHelper = remember(context) { VoiceAssistantHelper(context.applicationContext) }
+
+    LaunchedEffect(incomingShare?.id) {
+        val incoming = incomingShare ?: return@LaunchedEffect
+        if (incoming.openPermissionsTab) {
+            selectedTab = 4
+            app.consumeIncomingShare()
+        } else {
+            selectedTab = 0
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { voiceHelper.release() }
@@ -146,6 +160,7 @@ fun MainScreen(app: CyberMateApp) {
     var verifyStatus by remember { mutableStateOf<String?>(null) }
     var confirmDemoResult by remember { mutableStateOf<String?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
@@ -499,6 +514,28 @@ fun MainScreen(app: CyberMateApp) {
                         val todayUsageLabel = if (todayStats.todayRequests > 0) {
                             "今日 ¥${UsageRepository.formatCny(todayCost)} · ${todayStats.todayRequests}次"
                         } else ""
+                        val recentPickups = remember(notifications) {
+                            NotificationRepository.filterRecentPickupCodes(notifications, hours = 24)
+                        }
+                        val nextActiveRule = remember(rules) {
+                            rules.firstOrNull { it.enabled && !it.archived }
+                        }
+                        val dailyBriefingHint = remember(recentPickups, nextActiveRule) {
+                            buildList {
+                                if (recentPickups.isNotEmpty()) {
+                                    val codeHint = recentPickups.first().extractedCode?.takeIf { it.isNotBlank() }
+                                        ?: recentPickups.first().title.take(10)
+                                    add("待取快递 ${recentPickups.size} 个($codeHint)")
+                                }
+                                if (nextActiveRule != null) {
+                                    val nextLabel = AutomationScheduler.formatNextTriggerLabel(
+                                        nextActiveRule.triggerType,
+                                        nextActiveRule.triggerValue
+                                    )
+                                    if (nextLabel.isNotBlank()) add("${nextActiveRule.name} $nextLabel")
+                                }
+                            }.joinToString(" · ")
+                        }
                         ChatScreen(
                             petState = petState,
                             deviceSnapshot = deviceSnapshot,
@@ -512,6 +549,12 @@ fun MainScreen(app: CyberMateApp) {
                             isLiteModeActive = isLiteModeActive,
                             onStartNewChat = { app.chatRepository.newSession() },
                             voiceHelper = voiceHelper,
+                            onTranscribeAudio = { audioFile ->
+                                app.openAiClient.transcribeAudio(config, audioFile)
+                            },
+                            incomingShare = incomingShare,
+                            onConsumeIncomingShare = { app.consumeIncomingShare() },
+                            dailyBriefingHint = dailyBriefingHint,
                             streamingText = streamingText,
                             streamingReasoning = streamingReasoning,
                             liveProgress = liveProgress,
@@ -746,6 +789,7 @@ fun MainScreen(app: CyberMateApp) {
                         usageStats = usageStats,
                         testStatus = testStatus,
                         updateStatus = updateStatus,
+                        backupStatus = backupStatus,
                         onThemeChange = { mode, skin ->
                             scope.launch {
                                 app.settingsRepository.saveConfig(config.copy(themeMode = mode, themeSkin = skin))
@@ -778,6 +822,52 @@ fun MainScreen(app: CyberMateApp) {
                         onClearAllData = {
                             app.clearAllLocalData()
                             testStatus = "已清空全部本地对话、记忆与进化数据"
+                        },
+                        onExportBackup = { uri ->
+                            scope.launch {
+                                val jsonStr = BackupManager.exportJson(
+                                    appVersion = BuildConfig.VERSION_NAME,
+                                    memoryRepo = app.memoryRepository,
+                                    autoRepo = app.automationRepository,
+                                    skillRepo = app.skillRepository,
+                                    evoRepo = app.evolutionRepository,
+                                    planRepo = app.planRepository
+                                )
+                                backupStatus = runCatching {
+                                    app.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                                        it.write(jsonStr)
+                                    } ?: throw IllegalStateException("无法打开写入流")
+                                }.fold(
+                                    onSuccess = {
+                                        "✅ 已导出完整本地备份（不含 API 密钥），含记忆 ${app.memoryRepository.memories.value.size} 条、规则 ${app.automationRepository.rules.value.size} 条、技能 ${app.skillRepository.skills.value.size} 个"
+                                    },
+                                    onFailure = { err -> "❌ 备份导出失败：${err.message}" }
+                                )
+                            }
+                        },
+                        onImportBackup = { uri ->
+                            scope.launch {
+                                val raw = runCatching {
+                                    app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                                        it.readText()
+                                    }.orEmpty()
+                                }.getOrDefault("")
+                                backupStatus = BackupManager.importJson(
+                                    rawJson = raw,
+                                    memoryRepo = app.memoryRepository,
+                                    autoRepo = app.automationRepository,
+                                    skillRepo = app.skillRepository,
+                                    evoRepo = app.evolutionRepository,
+                                    planRepo = app.planRepository
+                                ).fold(
+                                    onSuccess = { summary ->
+                                        app.scheduler.rescheduleAllEnabled(app.automationRepository.rules.value)
+                                        CyberMateWidgetProvider.refreshAll(app)
+                                        "✅ 已恢复数据：记忆 ${summary.memoryCount} 条、规则 ${summary.ruleCount} 条、技能 ${summary.skillCount} 个、经验 ${summary.lessonCount} 条、计划 ${summary.planCount} 个"
+                                    },
+                                    onFailure = { err -> "❌ 恢复失败：${err.message}" }
+                                )
+                            }
                         },
                         onCheckUpdate = { source, repo ->
                             updateStatus = "正在从 ${source.label} 检查更新..."
