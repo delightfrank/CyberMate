@@ -3,7 +3,9 @@ package com.cybermate.app.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
@@ -73,37 +75,54 @@ object AttachmentHelper {
         return photoFile to uri
     }
 
+    fun computeScaledDimensions(rawW: Int, rawH: Int, maxDim: Int): Pair<Int, Int> {
+        if (rawW <= 0 || rawH <= 0 || maxDim <= 0) return rawW to rawH
+        val longest = maxOf(rawW, rawH)
+        if (longest <= maxDim) return rawW to rawH
+        val ratio = maxDim.toFloat() / longest.toFloat()
+        return (rawW * ratio).toInt().coerceAtLeast(1) to (rawH * ratio).toInt().coerceAtLeast(1)
+    }
+
+    fun computeSampleSize(rawW: Int, rawH: Int, maxDim: Int): Int {
+        if (rawW <= 0 || rawH <= 0 || maxDim <= 0) return 1
+        var sampleSize = 1
+        while (rawW / sampleSize > maxDim * 2 || rawH / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
     suspend fun prepareImage(context: Context, uri: Uri, maxDim: Int = 2048): Result<PreparedImage> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val resolver = context.contentResolver
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                    ?: throw IllegalStateException("无法读取所选图片")
-
-                val rawW = bounds.outWidth
-                val rawH = bounds.outHeight
-                if (rawW <= 0 || rawH <= 0) throw IllegalStateException("图片尺寸无效或格式不支持")
-
-                var sampleSize = 1
-                while (rawW / sampleSize > maxDim * 2 || rawH / sampleSize > maxDim * 2) {
-                    sampleSize *= 2
-                }
-                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                val sampled = resolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, decodeOpts)
-                } ?: throw IllegalStateException("图片解码失败")
-
-                val longest = maxOf(sampled.width, sampled.height)
-                val ocrBitmap = if (longest > maxDim) {
-                    val ratio = maxDim.toFloat() / longest.toFloat()
-                    val newW = (sampled.width * ratio).toInt().coerceAtLeast(1)
-                    val newH = (sampled.height * ratio).toInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(sampled, newW, newH, true).also {
-                        if (it !== sampled) sampled.recycle()
-                    }
+                val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    runCatching {
+                        val source = ImageDecoder.createSource(resolver, uri)
+                        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            val (tw, th) = computeScaledDimensions(info.size.width, info.size.height, maxDim)
+                            if (tw > 0 && th > 0 && (tw != info.size.width || th != info.size.height)) {
+                                decoder.setTargetSize(tw, th)
+                            }
+                        }
+                    }.getOrElse { decodeBitmapFallback(context, uri, maxDim) }
                 } else {
-                    sampled
+                    decodeBitmapFallback(context, uri, maxDim)
+                }
+
+                val ocrBitmap = try {
+                    val (w, h) = computeScaledDimensions(decoded.width, decoded.height, maxDim)
+                    if (w > 0 && h > 0 && (w != decoded.width || h != decoded.height)) {
+                        Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                            if (it !== decoded) decoded.recycle()
+                        }
+                    } else {
+                        decoded
+                    }
+                } catch (e: Throwable) {
+                    decoded.recycle()
+                    throw e
                 }
 
                 // 保存高分辨率本地文件供离线中文 OCR 精准识别小字号截屏
@@ -115,25 +134,22 @@ object AttachmentHelper {
 
                 // 单独缩放为 <=1024px 生成 dataUrl，控制多模态请求耗时与流量
                 val apiMaxDim = 1024
-                val apiLongest = maxOf(ocrBitmap.width, ocrBitmap.height)
-                val apiBitmap = if (apiLongest > apiMaxDim) {
-                    val r = apiMaxDim.toFloat() / apiLongest.toFloat()
-                    Bitmap.createScaledBitmap(
-                        ocrBitmap,
-                        (ocrBitmap.width * r).toInt().coerceAtLeast(1),
-                        (ocrBitmap.height * r).toInt().coerceAtLeast(1),
-                        true
-                    ).also {
+                val (apiW, apiH) = computeScaledDimensions(ocrBitmap.width, ocrBitmap.height, apiMaxDim)
+                val apiBitmap = if (apiW != ocrBitmap.width || apiH != ocrBitmap.height) {
+                    Bitmap.createScaledBitmap(ocrBitmap, apiW, apiH, true).also {
                         if (it !== ocrBitmap) ocrBitmap.recycle()
                     }
                 } else {
                     ocrBitmap
                 }
 
-                val baos = ByteArrayOutputStream()
-                apiBitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-                apiBitmap.recycle()
-                val bytes = baos.toByteArray()
+                val bytes = try {
+                    val baos = ByteArrayOutputStream()
+                    apiBitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+                    baos.toByteArray()
+                } finally {
+                    apiBitmap.recycle()
+                }
 
                 val displayName = queryDisplayName(context, uri) ?: outFile.name
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -142,8 +158,43 @@ object AttachmentHelper {
                     localPath = outFile.absolutePath,
                     dataUrl = "data:image/jpeg;base64,$b64"
                 )
+            }.recoverCatching { err ->
+                val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.java.simpleName
+                throw IllegalStateException("无法读取所选图片（$detail）", err)
             }
         }
+
+    private fun decodeBitmapFallback(context: Context, uri: Uri, maxDim: Int): Bitmap {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        // 注意：BitmapFactory.decodeStream 在 inJustDecodeBounds=true 时按设计始终返回 null，绝不能把 null 当作打开失败！
+        val streamOpened = resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+            true
+        } ?: false
+        if (!streamOpened || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
+            }
+        }
+
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) {
+            throw IllegalStateException("无法解析图片尺寸或格式不支持 (scheme=${uri.scheme})")
+        }
+
+        val sampleSize = computeSampleSize(rawW, rawH, maxDim)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOpts)
+        } ?: throw IllegalStateException("图片内容流解码返回空")
+    }
 
     suspend fun readTextFile(context: Context, uri: Uri, maxChars: Int = 12000): Result<PreparedFile> =
         withContext(Dispatchers.IO) {

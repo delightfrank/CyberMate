@@ -575,14 +575,18 @@ fun MainScreen(app: CyberMateApp) {
                         onRunNow = { id ->
                             val rule = app.automationRepository.getRule(id)
                             app.scheduler.runNow(id, isTestRun = true)
-                            val preflight = AutomationDiagnostics.runPreflight(context, config)
+                            val activeCount = app.automationRepository.rules.value.count { it.enabled }
+                            val preflight = AutomationDiagnostics.runPreflight(context, config, activeCount)
                             if (rule != null) {
                                 "已派发「${rule.name}」无损试跑（不消耗正式定时次数，请稍候在下方执行历史或通知栏查看结果）。\n${preflight.summaryText}"
                             } else {
                                 preflight.summaryText
                             }
                         },
-                        onRunPreflight = { AutomationDiagnostics.runPreflight(context, config) },
+                        onRunPreflight = {
+                            val activeCount = app.automationRepository.rules.value.count { it.enabled }
+                            AutomationDiagnostics.runPreflight(context, config, activeCount)
+                        },
                         detectConflicts = { candidate -> app.automationRepository.detectConflicts(candidate) },
                         onDelete = { id ->
                             app.automationRepository.getRule(id)?.let { rule ->

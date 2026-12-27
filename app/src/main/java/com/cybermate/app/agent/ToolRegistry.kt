@@ -549,7 +549,8 @@ class ToolRegistry(
                 ).message
             }
             "check_automation_health" -> {
-                AutomationDiagnostics.runPreflight(context, settingsRepository.getConfig()).summaryText
+                val activeCount = automationRepository.rules.value.count { it.enabled }
+                AutomationDiagnostics.runPreflight(context, settingsRepository.getConfig(), activeCount).summaryText
             }
             "create_automation_rule" -> {
                 val ruleName = args.str("name", "自定义规则")

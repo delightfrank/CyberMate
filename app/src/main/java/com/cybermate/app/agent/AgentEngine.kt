@@ -192,8 +192,8 @@ class AgentEngine(
             ""
         }
         val primarySupportsVision = !AttachmentHelper.isLikelyTextOnlyModel(config.modelName)
-        val recent = chatRepository.messages.value.takeLast(14)
-        val history = buildHistoryMessages(
+        val recent = chatRepository.messages.value.takeLast(10)
+        val history = compactHistoryMessages(
             recent = recent,
             currentUserMsgId = userMsg.id,
             visionAugmentations = visionAugmentations,
@@ -286,52 +286,12 @@ class AgentEngine(
         return sb.toString() to updatedAttachments
     }
 
-    private fun buildHistoryMessages(
-        recent: List<ChatMessage>,
-        currentUserMsgId: String?,
-        visionAugmentations: String,
-        currentFiles: List<PreparedFile>,
-        currentImages: List<PreparedImage>,
-        primarySupportsVision: Boolean
-    ): List<OpenAiMessageDto> {
-        return recent.mapIndexed { idx, msg ->
-            val isCurrentTurn = currentUserMsgId != null && idx == recent.lastIndex && msg.id == currentUserMsgId
-            if (isCurrentTurn) {
-                val fileSection = if (currentFiles.isNotEmpty()) {
-                    "\n\n" + currentFiles.joinToString("\n\n") { f ->
-                        "【用户上传文件：${f.name}】\n${f.content}"
-                    }
-                } else ""
-                OpenAiMessageDto(
-                    role = msg.role,
-                    content = msg.content + fileSection + visionAugmentations,
-                    imageDataUrls = if (primarySupportsVision) currentImages.map { it.dataUrl } else emptyList()
-                )
-            } else if (msg.role == "user" && msg.attachments.isNotEmpty()) {
-                val attachNotes = msg.attachments.joinToString("\n\n") { att ->
-                    when (att.kind) {
-                        AttachmentKind.IMAGE -> {
-                            val ocrBody = att.previewText.ifBlank { "（尚未完成识别，可调用 read_image(image_path=\"${att.localPath}\") 立即识图）" }
-                            "【历史附带图片：${att.name} | path=${att.localPath}】\n$ocrBody"
-                        }
-                        AttachmentKind.FILE -> {
-                            "【历史附带文件：${att.name}】${att.previewText}"
-                        }
-                    }
-                }
-                OpenAiMessageDto(role = msg.role, content = "${msg.content}\n\n$attachNotes")
-            } else {
-                OpenAiMessageDto(role = msg.role, content = msg.content)
-            }
-        }
-    }
-
     suspend fun regenerateLastReply(): Result<ChatMessage> {
         chatRepository.removeLastAssistantAndGetLastUserPrompt()
             ?: return Result.failure(IllegalStateException("没有可重试的上一条提问"))
         val config = settingsRepository.getConfig()
-        val recent = chatRepository.messages.value.takeLast(14)
-        val history = buildHistoryMessages(
+        val recent = chatRepository.messages.value.takeLast(10)
+        val history = compactHistoryMessages(
             recent = recent,
             currentUserMsgId = null,
             visionAugmentations = "",
@@ -666,6 +626,7 @@ class AgentEngine(
             appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm。")
             appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange" else "关闭"}），非紧急提醒禁止反复催促或弹窗打扰。")
             appendLine("5. 记忆主权、计划与自检：写 EVENT/临时定时记忆传 expires_at（到期自动休眠）；复杂任务先 create_plan 并逐步 update_plan_step；自研技能后调用 verify_skill 验证用例。")
+            appendLine("6. 一次到位、少空转：用户要办的事（设提醒、读图、查信息、开应用）直接调用工具落地并给出简明客观回执，不要连发长篇诊断却不下手；对音量/亮度等易被外部调节的状态，只陈述调用时结果，不承诺后续永久不变。")
             appendLine()
             appendLine("【当前生效自动化规则（系统实时真相源）】")
             appendLine(activeRulesContext)
@@ -692,6 +653,62 @@ class AgentEngine(
     }
 
     companion object {
+        fun compactHistoryMessages(
+            recent: List<ChatMessage>,
+            currentUserMsgId: String?,
+            visionAugmentations: String,
+            currentFiles: List<PreparedFile>,
+            currentImages: List<PreparedImage>,
+            primarySupportsVision: Boolean
+        ): List<OpenAiMessageDto> {
+            val fullFidelityFrom = (recent.size - 2).coerceAtLeast(0)
+            return recent.mapIndexed { idx, msg ->
+                val isCurrentTurn = currentUserMsgId != null && idx == recent.lastIndex && msg.id == currentUserMsgId
+                val isRecentTurn = idx >= fullFidelityFrom
+                if (isCurrentTurn) {
+                    val fileSection = if (currentFiles.isNotEmpty()) {
+                        "\n\n" + currentFiles.joinToString("\n\n") { f ->
+                            "【用户上传文件：${f.name}】\n${f.content}"
+                        }
+                    } else ""
+                    OpenAiMessageDto(
+                        role = msg.role,
+                        content = msg.content + fileSection + visionAugmentations,
+                        imageDataUrls = if (primarySupportsVision) currentImages.map { it.dataUrl } else emptyList()
+                    )
+                } else {
+                    val baseContent = if (isRecentTurn || msg.content.length <= 600) {
+                        msg.content
+                    } else {
+                        msg.content.take(600) + "\n…（较早对话已精简以节省 Token）"
+                    }
+                    if (msg.role == "user" && msg.attachments.isNotEmpty()) {
+                        val attachNotes = msg.attachments.joinToString("\n\n") { att ->
+                            when (att.kind) {
+                                AttachmentKind.IMAGE -> {
+                                    val ocrBody = when {
+                                        att.previewText.isBlank() ->
+                                            "（尚未完成识别，可调用 read_image(image_path=\"${att.localPath}\") 立即识图）"
+                                        isRecentTurn || att.previewText.length <= 220 ->
+                                            att.previewText
+                                        else ->
+                                            att.previewText.take(220) + "…（历史图片文字已折叠，如需完整内容请调 read_image）"
+                                    }
+                                    "【历史附带图片：${att.name} | path=${att.localPath}】\n$ocrBody"
+                                }
+                                AttachmentKind.FILE -> {
+                                    "【历史附带文件：${att.name}】${att.previewText.take(200)}"
+                                }
+                            }
+                        }
+                        OpenAiMessageDto(role = msg.role, content = "$baseContent\n\n$attachNotes")
+                    } else {
+                        OpenAiMessageDto(role = msg.role, content = baseContent)
+                    }
+                }
+            }
+        }
+
         fun parseReflectionLesson(raw: String): Pair<LessonCategory, String>? {
             val cleaned = raw.trim()
                 .removePrefix("```")
