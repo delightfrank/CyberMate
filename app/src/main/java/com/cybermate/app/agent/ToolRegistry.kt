@@ -242,6 +242,28 @@ class ToolRegistry(
             }
         ),
         toolDef(
+            name = "set_system_alarm",
+            description = "调用手机系统原生闹钟响铃（防杀后台兜底，适合强叫醒刚需）。",
+            properties = buildJsonObject {
+                putJsonObject("hour") { put("type", "integer"); put("description", "小时 0-23") }
+                putJsonObject("minute") { put("type", "integer"); put("description", "分钟 0-59") }
+                putJsonObject("label") { put("type", "string"); put("description", "闹钟备注名") }
+                putJsonObject("skip_ui") { put("type", "boolean"); put("description", "是否尝试静默设置不跳转时钟页，默认 false") }
+            },
+            required = listOf("hour", "minute")
+        ),
+        toolDef(
+            name = "add_calendar_event",
+            description = "写入手机系统日历日程（免日历读写危险权限）。",
+            properties = buildJsonObject {
+                putJsonObject("title") { put("type", "string"); put("description", "日程标题") }
+                putJsonObject("start_time") { put("type", "string"); put("description", "开始时间，精确 yyyy-MM-dd HH:mm 或 +Nm/+Nh") }
+                putJsonObject("duration_minutes") { put("type", "integer"); put("description", "持续分钟数，默认 30") }
+                putJsonObject("description") { put("type", "string"); put("description", "可选日程备注") }
+            },
+            required = listOf("title", "start_time")
+        ),
+        toolDef(
             name = "update_automation_rule",
             description = "修改已有自动化规则开关、时间、指令或次数限制。",
             properties = buildJsonObject {
@@ -739,6 +761,36 @@ class ToolRegistry(
                 val range = com.cybermate.app.security.QuietHoursGuard.formatQuietRange(nextStart, nextEnd)
                 "已更新免打扰设置：${if (nextEnabled) "开启 $range" else "已关闭"} | 熬夜亮屏例外=${if (nextScreenOn) "开启（亮屏时不静默）" else "关闭"}"
             }
+            "set_system_alarm" -> {
+                val hour = args["hour"]?.jsonPrimitive?.content?.toIntOrNull()
+                val minute = args["minute"]?.jsonPrimitive?.content?.toIntOrNull()
+                val label = args.str("label", "CyberMate 叫醒")
+                val skipUi = args["skip_ui"]?.jsonPrimitive?.booleanOrNull ?: false
+                if (hour == null || minute == null || hour !in 0..23 || minute !in 0..59) {
+                    "[ok=false, target=system_alarm] 请传入有效的 hour (0-23) 与 minute (0-59)"
+                } else {
+                    deviceHelper.setSystemAlarm(hour, minute, label, skipUi)
+                }
+            }
+            "add_calendar_event" -> {
+                val title = args.str("title")
+                val startRaw = args.str("start_time")
+                val durationMin = (args["duration_minutes"]?.jsonPrimitive?.content?.toIntOrNull() ?: 30).coerceIn(5, 1440)
+                val desc = args.str("description")
+                if (title.isBlank() || startRaw.isBlank()) {
+                    "[ok=false, target=system_calendar] 请提供 title 与 start_time（格式 yyyy-MM-dd HH:mm 或 +Nm）"
+                } else if (AutomationScheduler.containsAmbiguousDateText(startRaw)) {
+                    "[ok=false, target=system_calendar] 开始时间存在歧义（$startRaw），请先折算为精确 yyyy-MM-dd HH:mm 再写入"
+                } else {
+                    val parsed = AutomationScheduler.parseOneShotTrigger(startRaw)
+                    val startMs = parsed.triggerAtMillis
+                    if (startMs == null || parsed.error != null) {
+                        "[ok=false, target=system_calendar] ${parsed.error ?: "无法解析开始时间：$startRaw"}"
+                    } else {
+                        deviceHelper.addCalendarEvent(title, startMs, startMs + durationMin * 60_000L, desc)
+                    }
+                }
+            }
             "update_automation_rule" -> {
                 val target = args.str("rule_id_or_name")
                 val existing = automationRepository.findRuleByNameOrId(target)
@@ -1156,8 +1208,8 @@ class ToolRegistry(
         )
 
         private val AUDIT_KEYWORDS = listOf("检查", "排查", "盘点", "状态", "自检", "诊断", "清单", "全部", "问题", "反馈")
-        private val AUTOMATION_KEYWORDS = listOf("定时", "闹钟", "叫醒", "规则", "提醒", "归档", "免打扰", "安静", "熬夜", "重试", "日志", "停用", "删")
-        val GUI_INTENT_KEYWORDS = listOf("打开", "点", "搜", "滑", "返回", "屏幕", "应用", "app", "微信", "b站", "网易云", "抖音", "淘宝", "小红书", "高德", "设置", "网址", "链接")
+        private val AUTOMATION_KEYWORDS = listOf("定时", "闹钟", "叫醒", "规则", "提醒", "归档", "免打扰", "安静", "熬夜", "重试", "日志", "停用", "删", "日历", "日程")
+        val GUI_INTENT_KEYWORDS = listOf("打开", "点击", "点一下", "点开", "点选", "搜索", "滑动", "下滑", "上滑", "返回", "屏幕", "应用", "app", "微信", "b站", "网易云", "抖音", "淘宝", "小红书", "高德", "设置", "网址", "链接")
         private val VISION_KEYWORDS = listOf("图", "照", "相册", "截屏", "截图", "ocr", "二维码", "验证码", "取件码", "发票", "报错", "看下", "识图")
         private val WEB_DEVICE_KEYWORDS = listOf("网页", "新闻", "早报", "抓取", "api", "http", "天气", "通知", "快递", "账单", "剪贴板", "复制", "音量")
         private val SKILL_MEM_KEYWORDS = listOf("技能", "工坊", "验证", "经验", "进化", "计划", "步骤", "合并", "去重", "清空", "重置", "画像")
@@ -1198,7 +1250,8 @@ class ToolRegistry(
                         listOf(
                             "update_automation_rule", "delete_automation_rule", "archive_automation_rule",
                             "get_automation_logs", "check_automation_health", "schedule_delayed_retry",
-                            "update_quiet_hours", "deduplicate_memories", "clear_profile_field",
+                            "update_quiet_hours", "set_system_alarm", "add_calendar_event",
+                            "deduplicate_memories", "clear_profile_field",
                             "list_plans", "verify_skill", "get_recent_notifications"
                         )
                     )
@@ -1208,7 +1261,7 @@ class ToolRegistry(
                         listOf(
                             "update_automation_rule", "delete_automation_rule", "archive_automation_rule",
                             "get_automation_logs", "check_automation_health", "schedule_delayed_retry",
-                            "update_quiet_hours"
+                            "update_quiet_hours", "set_system_alarm", "add_calendar_event"
                         )
                     )
                 }
@@ -1361,7 +1414,8 @@ class ToolRegistry(
             val ocrSummary = LocalVisionHelper.formatVisionSummary(
                 result = ocrResult,
                 includeCoords = true,
-                maskSensitive = cfg.privacyMaskEnabled
+                maskSensitive = cfg.privacyMaskEnabled,
+                maskOtpAndPhone = !cfg.exemptUserImageOtpMask
             )
             val sb = StringBuilder()
             val label = matchedAttachment?.name ?: targetFile.name
@@ -1388,7 +1442,9 @@ class ToolRegistry(
                 res.onSuccess { msg ->
                     val rawVision = msg.content.orEmpty().trim()
                     if (rawVision.isNotEmpty()) {
-                        val safeVision = if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(rawVision) else rawVision
+                        val safeVision = if (cfg.privacyMaskEnabled) {
+                            PrivacyGuard.maskSensitiveText(rawVision, maskOtpAndPhone = !cfg.exemptUserImageOtpMask)
+                        } else rawVision
                         sb.appendLine("\n【视觉模型画面解析 (${visionCfg.modelName})】")
                         sb.appendLine(safeVision)
                     }
@@ -1426,7 +1482,8 @@ class ToolRegistry(
             val ocrSummary = LocalVisionHelper.formatVisionSummary(
                 result = ocrResult,
                 includeCoords = true,
-                maskSensitive = cfg.privacyMaskEnabled
+                maskSensitive = cfg.privacyMaskEnabled,
+                maskOtpAndPhone = !cfg.exemptUserImageOtpMask
             )
             val sb = StringBuilder()
             if (info.isNotBlank()) sb.appendLine("当前前景应用: $info")
@@ -1452,7 +1509,9 @@ class ToolRegistry(
                 res.onSuccess { msg ->
                     val rawVision = msg.content.orEmpty().trim()
                     if (rawVision.isNotEmpty()) {
-                        val safeVision = if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(rawVision) else rawVision
+                        val safeVision = if (cfg.privacyMaskEnabled) {
+                            PrivacyGuard.maskSensitiveText(rawVision, maskOtpAndPhone = !cfg.exemptUserImageOtpMask)
+                        } else rawVision
                         sb.appendLine("\n【视觉模型画面解析 (${visionCfg.modelName})】")
                         sb.appendLine(safeVision)
                     }

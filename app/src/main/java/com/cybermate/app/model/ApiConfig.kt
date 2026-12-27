@@ -51,6 +51,8 @@ data class ApiConfig(
     val themeSkin: ThemeSkin = ThemeSkin.CLASSIC_MINIMAL,
     val autoSelfEvolve: Boolean = true,
     val privacyMaskEnabled: Boolean = true,
+    val exemptUserImageOtpMask: Boolean = true,
+    val sttModelName: String = "",
     val allowAgentReadScreen: Boolean = true,
     val allowAgentReadClipboard: Boolean = true,
     val allowAgentReadNotifications: Boolean = true,

@@ -116,6 +116,11 @@ class AutomationRepository(private val fileDir: File) {
     }
 
     @Synchronized
+    fun restoreRules(list: List<AutomationRule>) {
+        commitRules(list)
+    }
+
+    @Synchronized
     fun updateRule(id: String, transform: (AutomationRule) -> AutomationRule): AutomationRule? {
         val current = _rules.value
         val idx = current.indexOfFirst { it.id == id }
@@ -236,6 +241,16 @@ class AutomationRepository(private val fileDir: File) {
             if ((rule.triggerType == TriggerType.ONE_SHOT_TIME || rule.triggerType == TriggerType.DAILY_TIME) &&
                 rule.lastRunAt != null &&
                 nowMillis - rule.lastRunAt < 60_000L
+            ) {
+                inFlightRuleIds.remove(ruleId)
+                return null
+            }
+            if ((rule.triggerType == TriggerType.NOTIFICATION_RECEIVED ||
+                    rule.triggerType == TriggerType.BATTERY_LOW ||
+                    rule.triggerType == TriggerType.CHARGING_CONNECTED) &&
+                rule.lastRunAt != null &&
+                rule.cooldownMinutes > 0 &&
+                nowMillis - rule.lastRunAt < rule.cooldownMinutes * 60_000L
             ) {
                 inFlightRuleIds.remove(ruleId)
                 return null

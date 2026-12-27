@@ -39,13 +39,15 @@ object PrivacyGuard {
         return sensitivePackageMarkers.any { lower.contains(it) }
     }
 
-    fun maskSensitiveText(input: String): String {
+    fun maskSensitiveText(input: String, maskOtpAndPhone: Boolean = true): String {
         if (input.isEmpty()) return input
         var out = input
-        out = otpRegex.replace(out) { m -> "${m.groupValues[1]}[已脱敏验证码]" }
+        if (maskOtpAndPhone) {
+            out = otpRegex.replace(out) { m -> "${m.groupValues[1]}[已脱敏验证码]" }
+            out = phoneRegex.replace(out) { m -> "${m.groupValues[1]}****${m.groupValues[2]}" }
+        }
         out = idCardRegex.replace(out) { m -> "${m.groupValues[1]}**********${m.groupValues[2]}" }
         out = bankCardRegex.replace(out) { m -> "${m.groupValues[1]}********${m.groupValues[2]}" }
-        out = phoneRegex.replace(out) { m -> "${m.groupValues[1]}****${m.groupValues[2]}" }
         return out
     }
 }

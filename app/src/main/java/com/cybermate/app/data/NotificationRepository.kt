@@ -2,6 +2,7 @@ package com.cybermate.app.data
 
 import android.content.Context
 import com.cybermate.app.model.CapturedNotification
+import com.cybermate.app.model.NotificationTag
 import com.cybermate.app.notification.NotificationClassifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,8 +80,22 @@ class NotificationRepository(private val context: Context) {
         return filtered.take(limit.coerceIn(1, 50))
     }
 
+    fun recentPickupCodes(hours: Int = 48, nowMillis: Long = System.currentTimeMillis()): List<CapturedNotification> =
+        filterRecentPickupCodes(_notifications.value, hours, nowMillis)
+
     fun clear() {
         _notifications.value = emptyList()
         if (file.exists()) file.delete()
+    }
+
+    companion object {
+        fun filterRecentPickupCodes(
+            list: List<CapturedNotification>,
+            hours: Int = 48,
+            nowMillis: Long = System.currentTimeMillis()
+        ): List<CapturedNotification> {
+            val cutoff = nowMillis - hours.coerceIn(1, 168) * 3_600_000L
+            return list.filter { it.tag == NotificationTag.PICKUP_CODE && it.timestamp >= cutoff }
+        }
     }
 }

@@ -71,11 +71,47 @@ class AutomationScheduler(private val context: Context) {
                 wm.enqueueUniquePeriodicWork(uniqueName, ExistingPeriodicWorkPolicy.UPDATE, req)
                 null
             }
+            TriggerType.CHARGING_CONNECTED -> {
+                cancelDailyAlarm(rule.id)
+                val constraints = Constraints.Builder()
+                    .setRequiresCharging(true)
+                    .build()
+                val req = OneTimeWorkRequestBuilder<AutomationWorker>()
+                    .setConstraints(constraints)
+                    .setInputData(inputData)
+                    .build()
+                wm.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.REPLACE, req)
+                null
+            }
+            TriggerType.BATTERY_LOW -> {
+                cancelDailyAlarm(rule.id)
+                val req = PeriodicWorkRequestBuilder<AutomationWorker>(15, TimeUnit.MINUTES)
+                    .setInputData(inputData)
+                    .build()
+                wm.enqueueUniquePeriodicWork(uniqueName, ExistingPeriodicWorkPolicy.UPDATE, req)
+                null
+            }
             else -> {
                 cancelDailyAlarm(rule.id)
                 null
             }
         }
+    }
+
+    fun scheduleChargingCooldownRequeue(ruleId: String, delayMinutes: Long = 30L) {
+        val wm = WorkManager.getInstance(context)
+        val inputData = Data.Builder()
+            .putString(AutomationWorker.KEY_RULE_ID, ruleId)
+            .build()
+        val constraints = Constraints.Builder()
+            .setRequiresCharging(true)
+            .build()
+        val req = OneTimeWorkRequestBuilder<AutomationWorker>()
+            .setInitialDelay(delayMinutes.coerceAtLeast(5L), TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .setInputData(inputData)
+            .build()
+        wm.enqueueUniqueWork("cybermate_rule_$ruleId", ExistingWorkPolicy.REPLACE, req)
     }
 
     fun rescheduleAllEnabled(rules: List<AutomationRule>): List<String> {
@@ -89,14 +125,16 @@ class AutomationScheduler(private val context: Context) {
         return expiredOneShotIds
     }
 
-    fun runNow(ruleId: String, isTestRun: Boolean = false) {
-        val inputData = Data.Builder()
+    fun runNow(ruleId: String, isTestRun: Boolean = false, triggerContext: String = "") {
+        val builder = Data.Builder()
             .putString(AutomationWorker.KEY_RULE_ID, ruleId)
             .putBoolean(AutomationWorker.KEY_IS_TEST_RUN, isTestRun)
-            .build()
+        if (triggerContext.isNotBlank()) {
+            builder.putString(AutomationWorker.KEY_TRIGGER_CONTEXT, triggerContext)
+        }
         val req = OneTimeWorkRequestBuilder<AutomationWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setInputData(inputData)
+            .setInputData(builder.build())
             .build()
         val uniqueWorkName = if (isTestRun) "cybermate_test_$ruleId" else "cybermate_exec_$ruleId"
         WorkManager.getInstance(context).enqueueUniqueWork(uniqueWorkName, ExistingWorkPolicy.KEEP, req)

@@ -1,5 +1,6 @@
 package com.cybermate.app.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,6 +65,9 @@ import com.cybermate.app.ui.theme.AppTheme
 import com.cybermate.app.ui.theme.resolvePalette
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -71,12 +75,15 @@ fun SettingsScreen(
     usageStats: UsageStats = UsageStats(),
     testStatus: String?,
     updateStatus: String?,
+    backupStatus: String? = null,
     onThemeChange: (ThemeMode, ThemeSkin) -> Unit,
     onSaveConfig: (ApiConfig) -> Unit,
     onTestConnection: (ApiConfig) -> Unit,
     onPickAvatarUri: (String?) -> Unit,
     onResetUsage: () -> Unit = {},
     onClearAllData: () -> Unit = {},
+    onExportBackup: (Uri) -> Unit = {},
+    onImportBackup: (Uri) -> Unit = {},
     onCheckUpdate: (UpdateSource, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -94,6 +101,8 @@ fun SettingsScreen(
     var updateRepo by remember(config) { mutableStateOf(config.updateRepo) }
     var autoSelfEvolve by remember(config) { mutableStateOf(config.autoSelfEvolve) }
     var privacyMaskEnabled by remember(config) { mutableStateOf(config.privacyMaskEnabled) }
+    var exemptUserImageOtpMask by remember(config) { mutableStateOf(config.exemptUserImageOtpMask) }
+    var sttModelName by remember(config) { mutableStateOf(config.sttModelName) }
     var allowAgentReadScreen by remember(config) { mutableStateOf(config.allowAgentReadScreen) }
     var allowAgentReadClipboard by remember(config) { mutableStateOf(config.allowAgentReadClipboard) }
     var allowAgentReadNotifications by remember(config) { mutableStateOf(config.allowAgentReadNotifications) }
@@ -115,6 +124,8 @@ fun SettingsScreen(
         updateRepo = updateRepo,
         autoSelfEvolve = autoSelfEvolve,
         privacyMaskEnabled = privacyMaskEnabled,
+        exemptUserImageOtpMask = exemptUserImageOtpMask,
+        sttModelName = sttModelName,
         allowAgentReadScreen = allowAgentReadScreen,
         allowAgentReadClipboard = allowAgentReadClipboard,
         allowAgentReadNotifications = allowAgentReadNotifications,
@@ -127,6 +138,18 @@ fun SettingsScreen(
         forceLiteMode = forceLiteMode,
         hardBudgetFuseEnabled = hardBudgetFuseEnabled
     )
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackup(uri)
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportBackup(uri)
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -481,6 +504,15 @@ fun SettingsScreen(
                     }
                 )
                 SettingsSwitchRow(
+                    title = "主动发图识字保留验证码与取件码",
+                    subtitle = "用户主动发截图时保留验证码与手机号便于读码（身份证/银行卡仍强制打码）",
+                    checked = exemptUserImageOtpMask,
+                    onCheckedChange = {
+                        exemptUserImageOtpMask = it
+                        onSaveConfig(currentEditedConfig().copy(exemptUserImageOtpMask = it))
+                    }
+                )
+                SettingsSwitchRow(
                     title = "允许 Agent 读取与操作屏幕",
                     subtitle = "关闭后将拦截无障碍读屏与模拟点击（敏感银行 App 始终屏蔽）",
                     checked = allowAgentReadScreen,
@@ -516,6 +548,14 @@ fun SettingsScreen(
                         onSaveConfig(currentEditedConfig().copy(ttsAutoSpeak = it))
                     }
                 )
+                OutlinedTextField(
+                    value = sttModelName,
+                    onValueChange = { sttModelName = it },
+                    label = { Text("语音转写兜底模型（可选，无系统语音时）") },
+                    placeholder = { Text("默认 whisper-1 / 硅基 FunAudioLLM/SenseVoiceSmall") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
                 SettingsSwitchRow(
                     title = "夜间免打扰 (${QuietHoursGuard.formatQuietRange(config.quietStartHour, config.quietEndHour)})",
                     subtitle = "免打扰时段内抑制常规主动通知，详细时段可在「权限中心 -> 隐私分项授权」调整",
@@ -524,6 +564,35 @@ fun SettingsScreen(
                         onSaveConfig(currentEditedConfig().copy(quietHoursEnabled = it))
                     }
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date())
+                            backupExportLauncher.launch("cybermate_backup_$dateStr.json")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("导出整包备份", color = colors.cyan, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            backupImportLauncher.launch(arrayOf("application/json", "text/plain"))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("从备份恢复", color = colors.textPrimary, fontSize = 12.sp)
+                    }
+                }
+                if (!backupStatus.isNullOrBlank()) {
+                    Text(backupStatus, fontSize = 12.sp, color = colors.cyan)
+                }
                 OutlinedButton(
                     border = BorderStroke(1.dp, colors.red.copy(alpha = 0.6f)),
                     shape = RoundedCornerShape(12.dp),

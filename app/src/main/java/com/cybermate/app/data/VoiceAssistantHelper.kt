@@ -2,18 +2,67 @@ package com.cybermate.app.data
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import java.io.File
 import java.util.Locale
 
 class VoiceAssistantHelper(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
+    private var recorder: MediaRecorder? = null
+    private var recordingFile: File? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var pendingSpeakText: String? = null
+
+    fun isNativeSpeechAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
+
+    fun startFallbackRecording(): Result<File> = runCatching {
+        stopAndCleanupRecorder(deleteFile = true)
+        val outFile = File(context.cacheDir, "voice_rec_${System.currentTimeMillis()}.m4a")
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        mr.setAudioSamplingRate(16_000)
+        mr.setAudioEncodingBitRate(64_000)
+        mr.setOutputFile(outFile.absolutePath)
+        mr.prepare()
+        mr.start()
+        recorder = mr
+        recordingFile = outFile
+        outFile
+    }
+
+    fun stopFallbackRecording(): File? {
+        val mr = recorder ?: return null
+        val file = recordingFile
+        recorder = null
+        recordingFile = null
+        runCatching { mr.stop() }
+        runCatching { mr.release() }
+        return file?.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    private fun stopAndCleanupRecorder(deleteFile: Boolean) {
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.release() }
+        recorder = null
+        if (deleteFile) {
+            recordingFile?.delete()
+        }
+        recordingFile = null
+    }
 
     fun startListening(
         onPartial: (String) -> Unit,
@@ -123,6 +172,7 @@ class VoiceAssistantHelper(private val context: Context) {
 
     fun release() {
         destroyRecognizer()
+        stopAndCleanupRecorder(deleteFile = true)
         pendingSpeakText = null
         ttsReady = false
         runCatching {
