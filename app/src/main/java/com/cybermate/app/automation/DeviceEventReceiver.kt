@@ -20,7 +20,12 @@ class DeviceEventReceiver : BroadcastReceiver() {
         val isExactAlarmGranted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
         if (action == Intent.ACTION_BOOT_COMPLETED || isExactAlarmGranted) {
-            app.scheduler.rescheduleAllEnabled(app.automationRepository.rules.value)
+            val expiredIds = app.scheduler.rescheduleAllEnabled(app.automationRepository.rules.value)
+            expiredIds.forEach { expiredId ->
+                val ruleName = app.automationRepository.getRule(expiredId)?.name.orEmpty()
+                app.automationRepository.markExpiredIfPast(expiredId)
+                app.memoryRepository.expireMemoriesForRule(expiredId, ruleName)
+            }
             return
         }
 

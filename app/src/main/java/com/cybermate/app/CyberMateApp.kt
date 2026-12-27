@@ -66,7 +66,8 @@ class CyberMateApp : Application() {
             evolutionRepository = evolutionRepository,
             planRepository = planRepository,
             usageRepository = usageRepository,
-            scheduler = scheduler
+            scheduler = scheduler,
+            openAiClient = openAiClient
         )
         agentEngine = AgentEngine(
             context = this,
@@ -74,6 +75,7 @@ class CyberMateApp : Application() {
             memoryRepository = memoryRepository,
             petRepository = petRepository,
             chatRepository = chatRepository,
+            automationRepository = automationRepository,
             skillRepository = skillRepository,
             evolutionRepository = evolutionRepository,
             planRepository = planRepository,
@@ -87,7 +89,12 @@ class CyberMateApp : Application() {
 
         val snap = deviceHelper.getSnapshot()
         petRepository.refreshFromDevice(snap.batteryPct, snap.isCharging)
-        scheduler.rescheduleAllEnabled(automationRepository.rules.value)
+        val expiredIds = scheduler.rescheduleAllEnabled(automationRepository.rules.value)
+        expiredIds.forEach { expiredId ->
+            val ruleName = automationRepository.getRule(expiredId)?.name.orEmpty()
+            automationRepository.markExpiredIfPast(expiredId)
+            memoryRepository.expireMemoriesForRule(expiredId, ruleName)
+        }
     }
 
     fun clearAllLocalData() {

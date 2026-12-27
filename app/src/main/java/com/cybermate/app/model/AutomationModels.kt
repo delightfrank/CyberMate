@@ -20,6 +20,7 @@ data class AutomationRule(
     val description: String = "",
     val triggerType: TriggerType,
     val triggerValue: String = "", // e.g. "08:30", "+30m", "2026-12-27 08:30", or "4"
+    val scheduledTriggerAt: Long? = null,
     val actionPrompt: String,
     val enabled: Boolean = true,
     val maxRuns: Int = 0, // 0 = 不限制次数

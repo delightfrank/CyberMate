@@ -58,6 +58,7 @@ import com.cybermate.app.model.PersonaPreset
 import com.cybermate.app.model.ThemeMode
 import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.UpdateSource
+import com.cybermate.app.model.VISION_PRESET_TEMPLATES
 import com.cybermate.app.security.QuietHoursGuard
 import com.cybermate.app.ui.theme.AppTheme
 import com.cybermate.app.ui.theme.resolvePalette
@@ -83,6 +84,9 @@ fun SettingsScreen(
     var baseUrl by remember(config) { mutableStateOf(config.baseUrl) }
     var apiKey by remember(config) { mutableStateOf(config.apiKey) }
     var modelName by remember(config) { mutableStateOf(config.modelName) }
+    var visionBaseUrl by remember(config) { mutableStateOf(config.visionBaseUrl) }
+    var visionApiKey by remember(config) { mutableStateOf(config.visionApiKey) }
+    var visionModelName by remember(config) { mutableStateOf(config.visionModelName) }
     var companionName by remember(config) { mutableStateOf(config.companionName) }
     var persona by remember(config) { mutableStateOf(config.personaPreset) }
     var customPrompt by remember(config) { mutableStateOf(config.customSystemPrompt) }
@@ -110,7 +114,10 @@ fun SettingsScreen(
         allowAgentReadScreen = allowAgentReadScreen,
         allowAgentReadClipboard = allowAgentReadClipboard,
         allowAgentReadNotifications = allowAgentReadNotifications,
-        ttsAutoSpeak = ttsAutoSpeak
+        ttsAutoSpeak = ttsAutoSpeak,
+        visionBaseUrl = visionBaseUrl,
+        visionApiKey = visionApiKey,
+        visionModelName = visionModelName
     )
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -288,6 +295,80 @@ fun SettingsScreen(
 
                 if (!testStatus.isNullOrBlank()) {
                     Text(testStatus, fontSize = 12.sp, color = colors.cyan)
+                }
+            }
+        }
+
+        Text("视觉识图模型（可选 · 主模型如 DeepSeek 不支持识图时）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VISION_PRESET_TEMPLATES.forEach { tpl ->
+                AssistChip(
+                    onClick = {
+                        visionBaseUrl = tpl.baseUrl
+                        visionModelName = tpl.defaultModel
+                    },
+                    label = { Text(tpl.name, fontSize = 12.sp, color = colors.textPrimary) }
+                )
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "应用已内置免费本地离线中文 OCR 与二维码识别，不配置也能读取截图文字与二维码；若需要理解纯照片/UI 画面细节，可选填辅助视觉模型（与主模型同一平台时 Key 可留空）。",
+                    fontSize = 11.sp,
+                    color = colors.textSecondary,
+                    lineHeight = 16.sp
+                )
+                OutlinedTextField(
+                    value = visionBaseUrl,
+                    onValueChange = { visionBaseUrl = it },
+                    label = { Text("视觉模型 Base URL（留空则复用主 URL）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = visionApiKey,
+                    onValueChange = { visionApiKey = it },
+                    label = { Text("视觉模型 API Key（留空则复用主 Key）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = visionModelName,
+                    onValueChange = { visionModelName = it },
+                    label = { Text("视觉模型名（如 glm-4v-flash / qwen-vl-max-latest）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = { onSaveConfig(currentEditedConfig()) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("保存视觉配置") }
+                    OutlinedButton(
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            visionBaseUrl = ""
+                            visionApiKey = ""
+                            visionModelName = ""
+                            onSaveConfig(currentEditedConfig().copy(visionBaseUrl = "", visionApiKey = "", visionModelName = ""))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("清空还原", color = colors.textSecondary) }
                 }
             }
         }

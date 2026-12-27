@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -23,28 +24,39 @@ import java.util.concurrent.TimeUnit
 
 class AutomationScheduler(private val context: Context) {
 
-    fun scheduleRule(rule: AutomationRule) {
+    fun scheduleRule(rule: AutomationRule): Long? {
         val wm = WorkManager.getInstance(context)
         val uniqueName = "cybermate_rule_${rule.id}"
         if (!rule.enabled) {
             wm.cancelUniqueWork(uniqueName)
             cancelDailyAlarm(rule.id)
-            return
+            return null
         }
 
         val inputData = Data.Builder()
             .putString(AutomationWorker.KEY_RULE_ID, rule.id)
             .build()
 
-        when (rule.triggerType) {
+        return when (rule.triggerType) {
             TriggerType.ONE_SHOT_TIME -> {
                 wm.cancelUniqueWork(uniqueName)
-                val triggerAt = computeOneShotTriggerMillis(rule.triggerValue)
-                scheduleExactOrIdleAlarm(rule.id, triggerAt)
+                val now = System.currentTimeMillis()
+                val triggerAt = rule.scheduledTriggerAt?.takeIf { it > now - 30_000L }
+                    ?: parseOneShotTrigger(rule.triggerValue, now).triggerAtMillis
+                if (triggerAt == null || triggerAt <= now - 30_000L) {
+                    cancelDailyAlarm(rule.id)
+                    null
+                } else {
+                    val safeAt = triggerAt.coerceAtLeast(now + 2_000L)
+                    scheduleExactOrIdleAlarm(rule.id, safeAt)
+                    safeAt
+                }
             }
             TriggerType.DAILY_TIME -> {
                 wm.cancelUniqueWork(uniqueName)
-                scheduleDailyAlarm(rule.id, rule.triggerValue)
+                val triggerAt = computeNextDailyTriggerMillis(rule.triggerValue)
+                scheduleExactOrIdleAlarm(rule.id, triggerAt)
+                triggerAt
             }
             TriggerType.INTERVAL_HOURS -> {
                 cancelDailyAlarm(rule.id)
@@ -57,26 +69,41 @@ class AutomationScheduler(private val context: Context) {
                     .setInputData(inputData)
                     .build()
                 wm.enqueueUniquePeriodicWork(uniqueName, ExistingPeriodicWorkPolicy.UPDATE, req)
+                null
             }
             else -> {
                 cancelDailyAlarm(rule.id)
+                null
             }
         }
     }
 
-    fun rescheduleAllEnabled(rules: List<AutomationRule>) {
-        rules.filter { it.enabled }.forEach { scheduleRule(it) }
+    fun rescheduleAllEnabled(rules: List<AutomationRule>): List<String> {
+        val expiredOneShotIds = mutableListOf<String>()
+        rules.filter { it.enabled }.forEach { rule ->
+            val scheduledAt = scheduleRule(rule)
+            if (rule.triggerType == TriggerType.ONE_SHOT_TIME && scheduledAt == null) {
+                expiredOneShotIds.add(rule.id)
+            }
+        }
+        return expiredOneShotIds
     }
 
-    fun runNow(ruleId: String) {
+    fun runNow(ruleId: String, isTestRun: Boolean = false) {
         val inputData = Data.Builder()
             .putString(AutomationWorker.KEY_RULE_ID, ruleId)
+            .putBoolean(AutomationWorker.KEY_IS_TEST_RUN, isTestRun)
             .build()
         val req = OneTimeWorkRequestBuilder<AutomationWorker>()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setInputData(inputData)
             .build()
-        WorkManager.getInstance(context).enqueue(req)
+        val uniqueWorkName = if (isTestRun) "cybermate_test_$ruleId" else "cybermate_exec_$ruleId"
+        WorkManager.getInstance(context).enqueueUniqueWork(uniqueWorkName, ExistingWorkPolicy.KEEP, req)
+    }
+
+    fun cancelOneShotAlarm(ruleId: String) {
+        cancelDailyAlarm(ruleId)
     }
 
     fun cancelRule(ruleId: String) {
@@ -122,6 +149,12 @@ class AutomationScheduler(private val context: Context) {
         return PendingIntent.getBroadcast(context, ruleId.hashCode(), intent, flags)
     }
 
+    data class OneShotParseResult(
+        val triggerAtMillis: Long?,
+        val normalizedValue: String,
+        val error: String? = null
+    )
+
     companion object {
         fun computeNextDailyTriggerMillis(
             hhmm: String,
@@ -143,23 +176,29 @@ class AutomationScheduler(private val context: Context) {
             return target.timeInMillis
         }
 
-        fun computeOneShotTriggerMillis(
+        fun parseOneShotTrigger(
             value: String,
             nowMillis: Long = System.currentTimeMillis()
-        ): Long {
-            val clean = value.trim().lowercase(Locale.ROOT)
-            val relMinMatch = Regex("^\\+?(\\d+)\\s*m(?:in)?$").find(clean)
+        ): OneShotParseResult {
+            val clean = value.trim()
+            val lower = clean.lowercase(Locale.ROOT)
+            val normFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+
+            val relMinMatch = Regex("^\\+?(\\d+)\\s*m(?:in)?$").find(lower)
             if (relMinMatch != null) {
                 val mins = relMinMatch.groupValues[1].toLongOrNull()?.coerceIn(1L, 10080L) ?: 10L
-                return nowMillis + mins * 60_000L
+                val ts = nowMillis + mins * 60_000L
+                return OneShotParseResult(ts, normFmt.format(Date(ts)), null)
             }
-            val relHourMatch = Regex("^\\+?(\\d+)\\s*h(?:our)?$").find(clean)
+            val relHourMatch = Regex("^\\+?(\\d+)\\s*h(?:our)?$").find(lower)
             if (relHourMatch != null) {
                 val hours = relHourMatch.groupValues[1].toLongOrNull()?.coerceIn(1L, 168L) ?: 1L
-                return nowMillis + hours * 3_600_000L
+                val ts = nowMillis + hours * 3_600_000L
+                return OneShotParseResult(ts, normFmt.format(Date(ts)), null)
             }
-            val fullDateRegex = Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})$")
-            fullDateRegex.find(clean)?.let { m ->
+
+            val fullDateRegex = Regex("^(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})[t\\s]+(\\d{1,2}):(\\d{2})(?::\\d{2})?$")
+            fullDateRegex.find(lower)?.let { m ->
                 val y = m.groupValues[1].toInt()
                 val mo = m.groupValues[2].toInt().coerceIn(1, 12) - 1
                 val d = m.groupValues[3].toInt().coerceIn(1, 31)
@@ -175,14 +214,24 @@ class AutomationScheduler(private val context: Context) {
                     set(Calendar.SECOND, 0)
                     set(Calendar.MILLISECOND, 0)
                 }
-                return cal.timeInMillis.coerceAtLeast(nowMillis + 5_000L)
+                val ts = cal.timeInMillis
+                if (ts < nowMillis - 30_000L) {
+                    return OneShotParseResult(
+                        null,
+                        normFmt.format(Date(ts)),
+                        "设定时间 (${normFmt.format(Date(ts))}) 早于当前时间 (${normFmt.format(Date(nowMillis))})，请核对年份和日期后重新设置"
+                    )
+                }
+                return OneShotParseResult(ts, normFmt.format(Date(ts)), null)
             }
-            val mdRegex = Regex("^(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})$")
+
+            val mdRegex = Regex("^(\\d{1,2})[-/月](\\d{1,2})日?\\s+(\\d{1,2}):(\\d{2})$")
             mdRegex.find(clean)?.let { m ->
                 val mo = m.groupValues[1].toInt().coerceIn(1, 12) - 1
                 val d = m.groupValues[2].toInt().coerceIn(1, 31)
                 val h = m.groupValues[3].toInt().coerceIn(0, 23)
                 val min = m.groupValues[4].toInt().coerceIn(0, 59)
+                val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
                 val cal = Calendar.getInstance().apply {
                     timeInMillis = nowMillis
                     set(Calendar.MONTH, mo)
@@ -192,15 +241,39 @@ class AutomationScheduler(private val context: Context) {
                     set(Calendar.SECOND, 0)
                     set(Calendar.MILLISECOND, 0)
                 }
-                return cal.timeInMillis.coerceAtLeast(nowMillis + 5_000L)
+                if (cal.timeInMillis < nowMillis - 30_000L &&
+                    nowCal.get(Calendar.MONTH) == Calendar.DECEMBER &&
+                    (mo == Calendar.JANUARY || mo == Calendar.FEBRUARY)
+                ) {
+                    cal.add(Calendar.YEAR, 1)
+                }
+                val ts = cal.timeInMillis
+                if (ts < nowMillis - 30_000L) {
+                    return OneShotParseResult(
+                        null,
+                        normFmt.format(Date(ts)),
+                        "设定时间 (${normFmt.format(Date(ts))}) 早于当前时间 (${normFmt.format(Date(nowMillis))})，请使用完整格式 yyyy-MM-dd HH:mm"
+                    )
+                }
+                return OneShotParseResult(ts, normFmt.format(Date(ts)), null)
             }
-            return computeNextDailyTriggerMillis(value, nowMillis)
+
+            return OneShotParseResult(
+                null,
+                clean,
+                "无法解析一次性时间「$value」，请使用精确格式 yyyy-MM-dd HH:mm（例如 2026-12-28 08:00）或 +30m"
+            )
         }
+
+        fun computeOneShotTriggerMillis(
+            value: String,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long = parseOneShotTrigger(value, nowMillis).triggerAtMillis ?: -1L
 
         fun containsAmbiguousDateText(raw: String): Boolean {
             val clean = raw.trim()
             if (clean.isEmpty()) return false
-            if (Regex("^\\d{4}-\\d{1,2}-\\d{1,2}\\s+\\d{1,2}:\\d{2}$").matches(clean)) return false
+            if (Regex("^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}[T\\s]+\\d{1,2}:\\d{2}(?::\\d{2})?$", RegexOption.IGNORE_CASE).matches(clean)) return false
             if (Regex("^\\+?\\d+\\s*[mh](?:in|our)?$", RegexOption.IGNORE_CASE).matches(clean)) return false
             return listOf("明天", "后天", "大后天", "下周", "号").any { clean.contains(it) }
         }
@@ -211,7 +284,11 @@ class AutomationScheduler(private val context: Context) {
             nowMillis: Long = System.currentTimeMillis()
         ): String {
             val ts = when (triggerType) {
-                TriggerType.ONE_SHOT_TIME -> computeOneShotTriggerMillis(triggerValue, nowMillis)
+                TriggerType.ONE_SHOT_TIME -> {
+                    val parsed = computeOneShotTriggerMillis(triggerValue, nowMillis)
+                    if (parsed <= 0L) return "已过期或格式无效 ($triggerValue)"
+                    parsed
+                }
                 TriggerType.DAILY_TIME -> computeNextDailyTriggerMillis(triggerValue, nowMillis)
                 else -> return ""
             }

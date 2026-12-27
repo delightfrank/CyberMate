@@ -339,6 +339,7 @@ fun AutomationScreen(
         var maxRunsInput by remember { mutableStateOf("0") }
         var maxRetriesInput by remember { mutableStateOf("2") }
         var stopOnSuccess by remember { mutableStateOf(false) }
+        var timeError by remember { mutableStateOf<String?>(null) }
 
         val candidateRule = AutomationRule(
             id = "preview",
@@ -397,11 +398,14 @@ fun AutomationScreen(
                     ) {
                         OutlinedTextField(
                             value = triggerValue,
-                            onValueChange = { triggerValue = it },
+                            onValueChange = {
+                                triggerValue = it
+                                timeError = null
+                            },
                             label = {
                                 Text(
                                     when (selectedType) {
-                                        TriggerType.ONE_SHOT_TIME -> "时间 (如 +30m、+2h 或 08:30)"
+                                        TriggerType.ONE_SHOT_TIME -> "时间 (如 +30m、+2h 或 2026-12-28 08:30)"
                                         TriggerType.DAILY_TIME -> "时间 (如 08:30)"
                                         TriggerType.INTERVAL_HOURS -> "间隔小时数 (如 4)"
                                         else -> "通知关键词 (如 取件码/消费)"
@@ -409,6 +413,9 @@ fun AutomationScreen(
                                 )
                             }
                         )
+                        timeError?.let { err ->
+                            Text(err, fontSize = 11.sp, color = colors.red)
+                        }
                     }
                     OutlinedTextField(
                         value = prompt,
@@ -452,9 +459,21 @@ fun AutomationScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     onClick = {
                         if (name.isNotBlank() && prompt.isNotBlank()) {
+                            val rawVal = triggerValue.trim()
+                            if (selectedType == TriggerType.ONE_SHOT_TIME) {
+                                if (AutomationScheduler.containsAmbiguousDateText(rawVal)) {
+                                    timeError = "请填写精确时间格式 yyyy-MM-dd HH:mm 或 +30m（不要使用“明天/8号”等模糊日期）"
+                                    return@Button
+                                }
+                                val parsed = AutomationScheduler.parseOneShotTrigger(rawVal)
+                                if (parsed.error != null) {
+                                    timeError = parsed.error
+                                    return@Button
+                                }
+                            }
                             val maxRuns = if (selectedType == TriggerType.ONE_SHOT_TIME) 1 else (maxRunsInput.toIntOrNull() ?: 0)
                             val maxRetries = (maxRetriesInput.toIntOrNull() ?: 2).coerceIn(0, 5)
-                            onCreateRule(name.trim(), selectedType, triggerValue.trim(), prompt.trim(), maxRuns, stopOnSuccess, maxRetries)
+                            onCreateRule(name.trim(), selectedType, rawVal, prompt.trim(), maxRuns, stopOnSuccess, maxRetries)
                             showDialog = false
                         }
                     }

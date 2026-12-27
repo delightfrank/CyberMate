@@ -2,13 +2,18 @@ package com.cybermate.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.cybermate.app.security.PrivacyGuard
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 class CyberMateAccessibilityService : AccessibilityService() {
 
@@ -89,6 +94,47 @@ class CyberMateAccessibilityService : AccessibilityService() {
 
     fun currentActivePackage(): String =
         rootInActiveWindow?.packageName?.toString().orEmpty().ifBlank { lastPackageName }
+
+    suspend fun captureScreenshotBitmap(): Pair<Bitmap?, String> {
+        val pkg = currentActivePackage()
+        if (pkg.isNotBlank() && PrivacyGuard.isSensitivePackage(pkg)) {
+            return null to "安全隐私保护：当前界面属于银行/支付/密码类敏感应用 ($pkg)，禁止截屏识图。"
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return null to "当前系统低于 Android 11，无障碍直截功能暂不支持，请直接从相册或拍照发送截图。"
+        }
+        val bmp = withTimeoutOrNull(4000L) {
+            suspendCancellableCoroutine<Bitmap?> { cont ->
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val hw = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            val soft = try {
+                                Bitmap.wrapHardwareBuffer(hw, cs)?.copy(Bitmap.Config.ARGB_8888, false)
+                            } catch (_: Throwable) {
+                                null
+                            } finally {
+                                hw.close()
+                            }
+                            if (cont.isActive) cont.resume(soft)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            }
+        }
+        return if (bmp != null) {
+            bmp to pkg
+        } else {
+            null to "屏幕截图超时或被当前应用（如防截屏保护页面）拦截，无法采集像素画面。"
+        }
+    }
 
     fun clickByNodeId(nodeId: Int, bypassConfirmation: Boolean = false): String {
         val node = lastCapturedNodes.firstOrNull { it.index == nodeId }
