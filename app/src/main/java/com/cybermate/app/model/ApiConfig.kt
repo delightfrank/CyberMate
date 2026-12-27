@@ -54,7 +54,11 @@ data class ApiConfig(
     val allowAgentReadScreen: Boolean = true,
     val allowAgentReadClipboard: Boolean = true,
     val allowAgentReadNotifications: Boolean = true,
-    val ttsAutoSpeak: Boolean = false
+    val ttsAutoSpeak: Boolean = false,
+    val quietHoursEnabled: Boolean = true,
+    val quietStartHour: Int = 23,
+    val quietEndHour: Int = 7,
+    val trustedActionKeys: Set<String> = emptySet()
 )
 
 data class ApiPresetTemplate(

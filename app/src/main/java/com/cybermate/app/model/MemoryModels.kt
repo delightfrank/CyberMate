@@ -16,8 +16,12 @@ data class MemoryItem(
     val category: MemoryCategory = MemoryCategory.FACT,
     val content: String,
     val reason: String = "",
-    val createdAt: Long = System.currentTimeMillis()
-)
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long? = null
+) {
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiresAt != null && expiresAt < nowMillis
+}
 
 @Serializable
 data class ProfileAuditEntry(

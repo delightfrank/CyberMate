@@ -1,9 +1,11 @@
 package com.cybermate.app.agent
 
+import android.content.Context
 import com.cybermate.app.accessibility.ActionSafetyGuard
 import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.accessibility.RiskLevel
 import com.cybermate.app.automation.AutomationScheduler
+import com.cybermate.app.data.AutomationDiagnostics
 import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.DeviceStatusHelper
 import com.cybermate.app.data.EvolutionRepository
@@ -47,6 +49,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class ToolRegistry(
+    private val context: Context,
     private val deviceHelper: DeviceStatusHelper,
     private val settingsRepository: SettingsRepository,
     private val memoryRepository: MemoryRepository,
@@ -94,11 +97,12 @@ class ToolRegistry(
         ),
         toolDef(
             name = "save_memory",
-            description = "将用户的重要事实、偏好、待办或事件写入长期记忆，并可附带写入依据以便审计。",
+            description = "将用户的重要事实、偏好、待办或事件写入长期记忆；若是有时效的事件(EVENT)，可传入 expires_at 使其到期后自动休眠。",
             properties = buildJsonObject {
                 putJsonObject("content") { put("type", "string"); put("description", "要记住的具体内容") }
                 putJsonObject("category") { put("type", "string"); put("description", "FACT, PREFERENCE, EVENT, NOTE 之一") }
                 putJsonObject("reason") { put("type", "string"); put("description", "可选：何时或因何记住该信息") }
+                putJsonObject("expires_at") { put("type", "string"); put("description", "可选：EVENT 失效时间，如 2026-12-28 10:00 或 +24h") }
             },
             required = listOf("content")
         ),
@@ -158,16 +162,17 @@ class ToolRegistry(
         ),
         toolDef(
             name = "send_notification",
-            description = "向手机通知栏发送一条提醒通知。",
+            description = "向手机通知栏发送提醒通知，并返回真实投递回执（受安静免打扰时段与系统权限控制）。",
             properties = buildJsonObject {
                 putJsonObject("title") { put("type", "string"); put("description", "通知标题") }
                 putJsonObject("body") { put("type", "string"); put("description", "通知正文") }
+                putJsonObject("bypass_quiet_hours") { put("type", "boolean"); put("description", "仅极紧急告警传 true 绕过安静时段，常规提醒传 false") }
             },
             required = listOf("title", "body")
         ),
         toolDef(
             name = "create_automation_rule",
-            description = "创建自动化规则并立即启用调度。支持一次性定时(ONE_SHOT_TIME)及最大执行次数/成功后自动停用等终止条件。",
+            description = "创建自动化规则并启用调度。ONE_SHOT_TIME 必须传精确 yyyy-MM-dd HH:mm 或 +Nm（禁止直接传“明天/8号”等歧义词），支持终止条件、失败重试与冲突检测。",
             properties = buildJsonObject {
                 putJsonObject("name") { put("type", "string"); put("description", "规则名称") }
                 putJsonObject("trigger_type") {
@@ -176,22 +181,24 @@ class ToolRegistry(
                 }
                 putJsonObject("trigger_value") {
                     put("type", "string")
-                    put("description", "ONE_SHOT_TIME填+30m/+2h/2026-12-27 08:30/08:30；DAILY_TIME填HH:mm；INTERVAL_HOURS填小时数；NOTIFICATION_RECEIVED填关键词")
+                    put("description", "ONE_SHOT_TIME填yyyy-MM-dd HH:mm或+30m/+2h；DAILY_TIME填HH:mm；INTERVAL_HOURS填小时数；NOTIFICATION_RECEIVED填关键词")
                 }
                 putJsonObject("action_prompt") {
                     put("type", "string")
                     put("description", "触发时让 Agent 自动执行的指令")
                 }
-                putJsonObject("max_runs") {
-                    put("type", "integer")
-                    put("description", "可选：执行多少次后自动停用，0表示不限（ONE_SHOT_TIME 默认执行1次即自动停用）")
-                }
-                putJsonObject("stop_on_success") {
-                    put("type", "boolean")
-                    put("description", "可选：是否在成功执行一次后自动停用，默认 false")
-                }
+                putJsonObject("max_runs") { put("type", "integer"); put("description", "可选：最多执行次数，0表示不限") }
+                putJsonObject("stop_on_success") { put("type", "boolean"); put("description", "可选：成功一次即停用") }
+                putJsonObject("max_retries") { put("type", "integer"); put("description", "可选：失败后延迟重试次数，默认 2") }
+                putJsonObject("retry_delay_minutes") { put("type", "integer"); put("description", "可选：重试延迟分钟数，默认 5") }
+                putJsonObject("allow_duplicate") { put("type", "boolean"); put("description", "可选：存在重叠规则时确认仍保留并新建") }
             },
             required = listOf("name", "trigger_type", "action_prompt")
+        ),
+        toolDef(
+            name = "check_automation_health",
+            description = "一键诊断定时推送与闹钟全链路健康状态（通知权限、精确闹钟、后台防杀、网络、API 配置）。",
+            properties = buildJsonObject {}
         ),
         toolDef(
             name = "list_automation_rules",
@@ -346,6 +353,8 @@ class ToolRegistry(
                 putJsonObject("type") { put("type", "string"); put("description", "HTTP_TEMPLATE, WORKFLOW_PLAYBOOK, PROMPT_TOOL 之一") }
                 putJsonObject("parameters_schema") { put("type", "string"); put("description", "参数说明，如 city (城市名), keyword (关键词)") }
                 putJsonObject("content") { put("type", "string"); put("description", "技能模板正文（可用 {{参数名}} 占位；HTTP_TEMPLATE 可写 URL 或 'POST https://...\\nBODY:{...}'）") }
+                putJsonObject("sample_params_json") { put("type", "string"); put("description", "可选验证样例参数 JSON，如 {\"city\":\"北京\"}") }
+                putJsonObject("expected_keyword") { put("type", "string"); put("description", "可选验证预期返回关键词，供 verify_skill 校验") }
             },
             required = listOf("name", "description", "type", "content")
         ),
@@ -413,13 +422,21 @@ class ToolRegistry(
             name = "get_usage_stats",
             description = "查看本地记录的今日与累计 API Token 用量、请求次数及估算人民币成本。",
             properties = buildJsonObject {}
+        ),
+        toolDef(
+            name = "verify_skill",
+            description = "运行自定义技能的验证用例，检查输出是否符合预期关键词，并记录技能验证通过/失败状态。",
+            properties = buildJsonObject {
+                putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能 ID 或名称") }
+            },
+            required = listOf("skill_id_or_name")
         )
     )
 
     suspend fun execute(
         name: String,
         argumentsJson: String,
-        confirmHighRisk: (suspend (String, String) -> Boolean)? = null
+        confirmHighRisk: (suspend (String, String, String) -> ConfirmationDecision)? = null
     ): String {
         val args = runCatching {
             json.decodeFromString<JsonObject>(argumentsJson.ifBlank { "{}" })
@@ -443,9 +460,19 @@ class ToolRegistry(
                 val cat = runCatching { MemoryCategory.valueOf(args.str("category", "FACT").uppercase()) }
                     .getOrDefault(MemoryCategory.FACT)
                 val reason = args.str("reason")
+                val expRaw = args.str("expires_at")
+                val expiresAt = if (expRaw.isNotBlank()) {
+                    AutomationScheduler.computeOneShotTriggerMillis(expRaw)
+                } else {
+                    null
+                }
                 if (content.isBlank()) "记忆内容不能为空" else {
-                    val saved = memoryRepository.addMemory(content, cat, reason)
-                    "已写入长期记忆 (id=${saved.id}, [${cat.label}]): $content"
+                    val saved = memoryRepository.addMemory(content, cat, reason, expiresAt)
+                    val expHint = saved.expiresAt?.let {
+                        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                        "（时效至 ${sdf.format(Date(it))}，过期后自动休眠）"
+                    }.orEmpty()
+                    "已写入长期记忆 (id=${saved.id}, [${cat.label}]): $content$expHint"
                 }
             }
             "update_user_profile" -> {
@@ -482,10 +509,21 @@ class ToolRegistry(
                 deviceHelper.setMediaVolume(pct)
             }
             "send_notification" -> {
+                val cfg = settingsRepository.getConfig()
                 val title = args.str("title", "CyberMate 提醒")
                 val body = args.str("body")
-                deviceHelper.sendNotification(title, body)
-                "已发送系统通知：$title - $body"
+                val bypassQuiet = args["bypass_quiet_hours"]?.jsonPrimitive?.booleanOrNull ?: false
+                deviceHelper.sendNotification(
+                    title = title,
+                    body = body,
+                    quietEnabled = cfg.quietHoursEnabled,
+                    quietStart = cfg.quietStartHour,
+                    quietEnd = cfg.quietEndHour,
+                    bypassQuietHours = bypassQuiet
+                ).message
+            }
+            "check_automation_health" -> {
+                AutomationDiagnostics.runPreflight(context, settingsRepository.getConfig()).summaryText
             }
             "create_automation_rule" -> {
                 val ruleName = args.str("name", "自定义规则")
@@ -496,26 +534,45 @@ class ToolRegistry(
                 val actionPrompt = args.str("action_prompt")
                 val maxRuns = args["max_runs"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                 val stopOnSuccess = args["stop_on_success"]?.jsonPrimitive?.booleanOrNull ?: false
-                val rule = AutomationRule(
-                    id = UUID.randomUUID().toString(),
-                    name = ruleName,
-                    description = "由对话创建 (${triggerType.label} $triggerVal)",
-                    triggerType = triggerType,
-                    triggerValue = triggerVal,
-                    actionPrompt = actionPrompt,
-                    enabled = true,
-                    maxRuns = maxRuns,
-                    stopOnSuccess = stopOnSuccess
-                )
-                automationRepository.addRule(rule)
-                scheduler.scheduleRule(rule)
-                val nextHint = AutomationScheduler.formatNextTriggerLabel(triggerType, triggerVal)
-                val condParts = buildList {
-                    if (maxRuns > 0) add("最多执行${maxRuns}次")
-                    if (stopOnSuccess) add("成功一次即停")
-                    if (nextHint.isNotBlank()) add(nextHint)
-                }.joinToString("，")
-                "已创建并启用规则「$ruleName」(id=${rule.id}, ${triggerType.label} $triggerVal${if (condParts.isNotEmpty()) "；$condParts" else ""})"
+                val maxRetries = args["max_retries"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceIn(0, 5) ?: 2
+                val retryDelay = args["retry_delay_minutes"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceIn(1, 60) ?: 5
+                val allowDup = args["allow_duplicate"]?.jsonPrimitive?.booleanOrNull ?: false
+
+                if (triggerType == TriggerType.ONE_SHOT_TIME && AutomationScheduler.containsAmbiguousDateText(triggerVal)) {
+                    "日期格式存在歧义（「$triggerVal」），请先与用户确认具体日期（例如 明天/后天 对应的 yyyy-MM-dd HH:mm），再传入精确格式或 +Nm 创建规则。"
+                } else {
+                    val rule = AutomationRule(
+                        id = UUID.randomUUID().toString(),
+                        name = ruleName,
+                        description = "由对话创建 (${triggerType.label} $triggerVal)",
+                        triggerType = triggerType,
+                        triggerValue = triggerVal,
+                        actionPrompt = actionPrompt,
+                        enabled = true,
+                        maxRuns = maxRuns,
+                        stopOnSuccess = stopOnSuccess,
+                        maxRetries = maxRetries,
+                        retryDelayMinutes = retryDelay
+                    )
+                    val conflicts = automationRepository.detectConflicts(rule)
+                    if (conflicts.isNotEmpty() && !allowDup) {
+                        val names = conflicts.joinToString("、") { "「${it.name}」(id=${it.id}, ${it.triggerType.label} ${it.triggerValue})" }
+                        "⚠️ 检测到相似或同时间重叠规则：$names。请询问用户是要调用 update_automation_rule 合并修改，还是传入 allow_duplicate=true 独立保留。"
+                    } else {
+                        automationRepository.addRule(rule)
+                        scheduler.scheduleRule(rule)
+                        val exactResolved = AutomationScheduler.formatExactResolvedDateTime(triggerType, triggerVal)
+                        val nextHint = if (exactResolved.isNotBlank()) "精确触发：$exactResolved"
+                        else AutomationScheduler.formatNextTriggerLabel(triggerType, triggerVal)
+                        val condParts = buildList {
+                            if (maxRuns > 0) add("最多执行${maxRuns}次")
+                            if (stopOnSuccess) add("成功一次即停")
+                            if (maxRetries > 0) add("失败重试${maxRetries}次")
+                            if (nextHint.isNotBlank()) add(nextHint)
+                        }.joinToString("，")
+                        "已创建并启用规则「$ruleName」(id=${rule.id}, ${triggerType.label} $triggerVal${if (condParts.isNotEmpty()) "；$condParts" else ""})"
+                    }
+                }
             }
             "list_automation_rules" -> {
                 val rules = automationRepository.rules.value
@@ -618,8 +675,9 @@ class ToolRegistry(
                 }
             }
             "click_node" -> {
-                if (!settingsRepository.getConfig().allowAgentReadScreen) {
-                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                val cfg = settingsRepository.getConfig()
+                if (!cfg.allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「权限中心 → 隐私授权」中重新开启。"
                 } else {
                     val id = args["node_id"]?.jsonPrimitive?.content?.toIntOrNull() ?: -1
                     if (id <= 0) {
@@ -633,12 +691,21 @@ class ToolRegistry(
                             when (level) {
                                 RiskLevel.HARD_BLOCK -> msg ?: "安全硬拦截"
                                 RiskLevel.REQUIRE_CONFIRMATION -> {
-                                    val approved = confirmHighRisk?.invoke(
-                                        "敏感操作确认：点击「$label」",
-                                        "当前应用：$pkg\n$msg\n\n确认要继续执行本次点击吗？"
-                                    ) ?: false
-                                    if (approved) svc.clickByNodeId(id, bypassConfirmation = true)
-                                    else "用户未授权执行「$label」，已安全暂停并交还博士手动确认。"
+                                    val trustKey = ActionSafetyGuard.buildActionTrustKey(label, pkg)
+                                    val decision = if (trustKey in cfg.trustedActionKeys) {
+                                        ConfirmationDecision.ALLOW_ALWAYS
+                                    } else {
+                                        confirmHighRisk?.invoke(
+                                            "高危操作确认：点击「$label」",
+                                            "目标应用：$pkg\n$msg\n\n请选择仅本次允许，或加入白名单以后都允许。",
+                                            trustKey
+                                        ) ?: ConfirmationDecision.DENY
+                                    }
+                                    if (decision == ConfirmationDecision.ALLOW_ONCE || decision == ConfirmationDecision.ALLOW_ALWAYS) {
+                                        svc.clickByNodeId(id, bypassConfirmation = true)
+                                    } else {
+                                        "用户未授权执行「$label」，已安全暂停并交还博士手动确认。"
+                                    }
                                 }
                                 RiskLevel.SAFE -> svc.clickByNodeId(id)
                             }
@@ -647,8 +714,9 @@ class ToolRegistry(
                 }
             }
             "click_text" -> {
-                if (!settingsRepository.getConfig().allowAgentReadScreen) {
-                    "隐私设置已禁止跨应用屏幕操控，可在「设置 → 隐私安全」中重新开启。"
+                val cfg = settingsRepository.getConfig()
+                if (!cfg.allowAgentReadScreen) {
+                    "隐私设置已禁止跨应用屏幕操控，可在「权限中心 → 隐私授权」中重新开启。"
                 } else {
                     val query = args.str("text")
                     withAccessibility { svc ->
@@ -657,12 +725,21 @@ class ToolRegistry(
                         when (level) {
                             RiskLevel.HARD_BLOCK -> msg ?: "安全硬拦截"
                             RiskLevel.REQUIRE_CONFIRMATION -> {
-                                val approved = confirmHighRisk?.invoke(
-                                    "敏感操作确认：点击「$query」",
-                                    "当前应用：$pkg\n$msg\n\n确认要继续执行本次点击吗？"
-                                ) ?: false
-                                if (approved) svc.clickByText(query, bypassConfirmation = true)
-                                else "用户未授权执行「$query」，已安全暂停并交还博士手动确认。"
+                                val trustKey = ActionSafetyGuard.buildActionTrustKey(query, pkg)
+                                val decision = if (trustKey in cfg.trustedActionKeys) {
+                                    ConfirmationDecision.ALLOW_ALWAYS
+                                } else {
+                                    confirmHighRisk?.invoke(
+                                        "高危操作确认：点击「$query」",
+                                        "目标应用：$pkg\n$msg\n\n请选择仅本次允许，或加入白名单以后都允许。",
+                                        trustKey
+                                    ) ?: ConfirmationDecision.DENY
+                                }
+                                if (decision == ConfirmationDecision.ALLOW_ONCE || decision == ConfirmationDecision.ALLOW_ALWAYS) {
+                                    svc.clickByText(query, bypassConfirmation = true)
+                                } else {
+                                    "用户未授权执行「$query」，已安全暂停并交还博士手动确认。"
+                                }
                             }
                             RiskLevel.SAFE -> svc.clickByText(query)
                         }
@@ -758,6 +835,8 @@ class ToolRegistry(
                 }.getOrDefault(SkillType.PROMPT_TOOL)
                 val schema = args.str("parameters_schema")
                 val content = args.str("content")
+                val sampleParams = args.str("sample_params_json")
+                val expectedKw = args.str("expected_keyword")
                 if (skillName.isBlank() || content.isBlank()) {
                     "创建技能失败：name 和 content 不能为空"
                 } else {
@@ -766,7 +845,9 @@ class ToolRegistry(
                         description = skillDesc.ifBlank { skillName },
                         type = skillType,
                         parametersSchema = schema,
-                        content = content
+                        content = content,
+                        sampleParamsJson = sampleParams,
+                        expectedKeyword = expectedKw
                     )
                     "已创建/更新自定义技能「${created.name}」(id=${created.id}, 类型=${created.type.label}, v${created.version})"
                 }
@@ -838,7 +919,31 @@ class ToolRegistry(
             }
             "list_plans" -> planRepository.formatPlansSummary()
             "get_usage_stats" -> usageRepository.formatSummary(settingsRepository.getConfig().modelName)
+            "verify_skill" -> verifySkillById(args.str("skill_id_or_name"))
             else -> "未知工具: $name"
+        }
+    }
+
+    suspend fun verifySkillById(skillIdOrName: String): String {
+        val skill = skillRepository.findByNameOrId(skillIdOrName)
+            ?: return "❌ 未找到要验证的技能：$skillIdOrName"
+        val sampleJson = skill.sampleParamsJson.ifBlank { "{}" }
+        val result = executeCustomSkill(
+            buildJsonObject {
+                put("skill_id_or_name", skill.id)
+                put("params_json", sampleJson)
+            }
+        )
+        val hasHttpError = result.contains("异常") || result.contains("失败") ||
+            Regex("HTTP (4\\d\\d|5\\d\\d)").containsMatchIn(result)
+        val expectedOk = skill.expectedKeyword.isBlank() ||
+            result.contains(skill.expectedKeyword, ignoreCase = true)
+        val passed = !hasHttpError && expectedOk && result.isNotBlank()
+        skillRepository.recordVerification(skill.id, passed)
+        return if (passed) {
+            "✅ 技能「${skill.name}」验证用例通过：${result.take(140)}"
+        } else {
+            "❌ 技能「${skill.name}」验证失败（未满足关键词「${skill.expectedKeyword}」或请求出错）：${result.take(140)}"
         }
     }
 

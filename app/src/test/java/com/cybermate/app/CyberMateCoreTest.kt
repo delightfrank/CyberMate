@@ -40,6 +40,7 @@ import com.cybermate.app.model.UpdateSource
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.notification.NotificationClassifier
 import com.cybermate.app.security.PrivacyGuard
+import com.cybermate.app.security.QuietHoursGuard
 import com.cybermate.app.ui.components.MdSegment
 import com.cybermate.app.ui.components.parseMarkdownSegments
 import com.cybermate.app.ui.theme.resolvePalette
@@ -451,7 +452,7 @@ class CyberMateCoreTest {
         assertEquals(8, nextDayCal.get(java.util.Calendar.HOUR_OF_DAY))
 
         val label = AutomationScheduler.formatNextTriggerLabel(TriggerType.DAILY_TIME, "08:30", cal.timeInMillis)
-        assertTrue(label.startsWith("下次预计触发："))
+        assertTrue(label.startsWith("下次："))
     }
 
     @Test
@@ -607,5 +608,125 @@ class CyberMateCoreTest {
             RiskLevel.HARD_BLOCK,
             ActionSafetyGuard.classifyActionRisk("转账", "com.eg.android.AlipayGphone").first
         )
+    }
+
+    @Test
+    fun quietHoursGuard_handlesOvernightAndDaytimeRanges() {
+        assertTrue(QuietHoursGuard.isInQuietHours(hourOfDay = 23, startHour = 23, endHour = 7))
+        assertTrue(QuietHoursGuard.isInQuietHours(hourOfDay = 3, startHour = 23, endHour = 7))
+        assertFalse(QuietHoursGuard.isInQuietHours(hourOfDay = 7, startHour = 23, endHour = 7))
+        assertFalse(QuietHoursGuard.isInQuietHours(hourOfDay = 14, startHour = 23, endHour = 7))
+
+        assertTrue(QuietHoursGuard.isInQuietHours(hourOfDay = 13, startHour = 12, endHour = 14))
+        assertFalse(QuietHoursGuard.isInQuietHours(hourOfDay = 15, startHour = 12, endHour = 14))
+        assertFalse(QuietHoursGuard.isInQuietHours(hourOfDay = 10, startHour = 10, endHour = 10))
+        assertEquals("23:00 - 07:00", QuietHoursGuard.formatQuietRange(23, 7))
+    }
+
+    @Test
+    fun memoryRepository_eventExpiryAutoHibernatesAndPrunes() {
+        val tempDir = File.createTempFile("mem_expiry_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = MemoryRepository(tempDir)
+        val now = System.currentTimeMillis()
+        val pastItem = repo.addMemory(
+            content = "已设叫醒",
+            category = MemoryCategory.EVENT,
+            expiresAt = now - 60_000L
+        )
+        val futureItem = repo.addMemory(
+            content = "明天开会",
+            category = MemoryCategory.EVENT,
+            expiresAt = now + 3_600_000L
+        )
+        assertTrue(pastItem.isExpired(now))
+        assertFalse(futureItem.isExpired(now))
+
+        val contextBlock = MemoryRepository.formatContextBlock(UserProfile(), repo.memories.value, now)
+        assertFalse(contextBlock.contains("已设叫醒"))
+        assertTrue(contextBlock.contains("明天开会"))
+
+        val pruned = repo.pruneExpiredMemories(now)
+        assertEquals(1, pruned)
+        assertEquals(1, repo.memories.value.size)
+        assertEquals("明天开会", repo.memories.value.first().content)
+    }
+
+    @Test
+    fun automationRepository_detectsConflictsAndRetryAutoDisable() {
+        val tempDir = File.createTempFile("auto_retry_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = AutomationRepository(tempDir)
+        val morning = AutomationRule(
+            id = "r1",
+            name = "早间提醒",
+            triggerType = TriggerType.DAILY_TIME,
+            triggerValue = "08:00",
+            actionPrompt = "汇报天气",
+            maxRetries = 1,
+            retryDelayMinutes = 3
+        )
+        repo.addRule(morning)
+
+        val candidateSameTime = AutomationRule(
+            id = "r2",
+            name = "第二早报",
+            triggerType = TriggerType.DAILY_TIME,
+            triggerValue = "08:02",
+            actionPrompt = "新闻"
+        )
+        assertEquals(1, repo.detectConflicts(candidateSameTime).size)
+
+        val firstFail = repo.recordFailureWithRetryPolicy("r1", "早间提醒", "网络超时")
+        assertTrue(firstFail.shouldRetry)
+        assertFalse(firstFail.autoDisabled)
+        assertEquals(3, firstFail.retryDelayMinutes)
+        assertTrue(repo.getRule("r1")?.enabled == true)
+
+        val secondFail = repo.recordFailureWithRetryPolicy("r1", "早间提醒", "仍无网络")
+        assertFalse(secondFail.shouldRetry)
+        assertTrue(secondFail.autoDisabled)
+        assertFalse(repo.getRule("r1")?.enabled == true)
+    }
+
+    @Test
+    fun automationScheduler_detectsAmbiguousDateText() {
+        assertTrue(AutomationScheduler.containsAmbiguousDateText("明天 08:00"))
+        assertTrue(AutomationScheduler.containsAmbiguousDateText("8号 08:00"))
+        assertFalse(AutomationScheduler.containsAmbiguousDateText("2026-12-28 08:00"))
+        assertFalse(AutomationScheduler.containsAmbiguousDateText("+30m"))
+        val nowMillis = java.util.Calendar.getInstance().apply {
+            set(2026, 11, 27, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val resolved = AutomationScheduler.formatExactResolvedDateTime(
+            TriggerType.ONE_SHOT_TIME,
+            "2026-12-28 08:00",
+            nowMillis = nowMillis
+        )
+        assertTrue(resolved.contains("2026-12-28"))
+        assertTrue(resolved.contains("08:00"))
+        assertTrue(resolved.contains("周"))
+    }
+
+    @Test
+    fun actionSafetyGuard_coordinateFallbackWhenEmptyAndTrustKey() {
+        val fallback = ActionSafetyGuard.formatScreenNodes(
+            packageName = "com.example.webview",
+            nodes = emptyList(),
+            screenWidth = 1080,
+            screenHeight = 2400
+        )
+        assertTrue(fallback.contains("坐标与截图回退指引"))
+        assertTrue(fallback.contains("tap_screen"))
+
+        val key = ActionSafetyGuard.buildActionTrustKey("立即支付 99 元", "com.taobao.taobao")
+        assertEquals("com.taobao.taobao|立即支付", key)
     }
 }

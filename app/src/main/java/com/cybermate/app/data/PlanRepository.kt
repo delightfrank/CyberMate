@@ -113,6 +113,20 @@ class PlanRepository(private val file: File) {
     }
 
     @Synchronized
+    fun setPlanStatus(planId: String, newStatus: String): AgentPlan? {
+        val current = _plans.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == planId }
+        if (idx < 0) return null
+        val updated = current[idx].copy(
+            status = newStatus.uppercase(),
+            updatedAt = System.currentTimeMillis()
+        )
+        current[idx] = updated
+        saveList(current)
+        return updated
+    }
+
+    @Synchronized
     fun deletePlan(id: String): Boolean {
         val current = _plans.value
         val updated = current.filterNot { it.id == id }
