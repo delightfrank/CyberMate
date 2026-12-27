@@ -208,6 +208,13 @@ fun AutomationScreen(
                                 val lastTimeText = rule.lastRunAt?.let { timeSdf.format(Date(it)) } ?: "尚未运行"
                                 val lastOutcome = rule.lastResult?.take(48) ?: "暂无回执"
                                 Text("回执 [$lastTimeText]：$lastOutcome", fontSize = 11.sp, color = colors.textSecondary)
+                                if (!rule.enabled && rule.disabledReason.isNotBlank()) {
+                                    Text(
+                                        text = "停用原因：${rule.disabledReason}",
+                                        fontSize = 11.sp,
+                                        color = colors.amber
+                                    )
+                                }
                                 if (conflicts.isNotEmpty()) {
                                     Text(
                                         text = "⚠️ 与「${conflicts.joinToString("、") { it.name }}」触发重叠，请确认是否合并",

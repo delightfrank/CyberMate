@@ -46,6 +46,8 @@ class SettingsRepository(private val context: Context) {
         val VISION_MODEL_NAME = stringPreferencesKey("vision_model_name")
         val QUIET_BYPASS_WHEN_SCREEN_ON = booleanPreferencesKey("quiet_bypass_when_screen_on")
         val DAILY_BUDGET_CNY = doublePreferencesKey("daily_budget_cny")
+        val AUTO_LITE_MODE_ON_BUDGET = booleanPreferencesKey("auto_lite_mode_on_budget")
+        val FORCE_LITE_MODE = booleanPreferencesKey("force_lite_mode")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -84,7 +86,9 @@ class SettingsRepository(private val context: Context) {
             visionApiKey = SecretVault.decrypt(prefs[Keys.VISION_API_KEY] ?: ""),
             visionModelName = prefs[Keys.VISION_MODEL_NAME] ?: "",
             quietBypassWhenScreenOn = prefs[Keys.QUIET_BYPASS_WHEN_SCREEN_ON] ?: true,
-            dailyBudgetCny = (prefs[Keys.DAILY_BUDGET_CNY] ?: 2.0).coerceIn(0.1, 100.0)
+            dailyBudgetCny = (prefs[Keys.DAILY_BUDGET_CNY] ?: 2.0).coerceIn(0.1, 100.0),
+            autoLiteModeOnBudget = prefs[Keys.AUTO_LITE_MODE_ON_BUDGET] ?: true,
+            forceLiteMode = prefs[Keys.FORCE_LITE_MODE] ?: false
         )
     }
 
@@ -117,6 +121,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VISION_MODEL_NAME] = config.visionModelName.trim()
             prefs[Keys.QUIET_BYPASS_WHEN_SCREEN_ON] = config.quietBypassWhenScreenOn
             prefs[Keys.DAILY_BUDGET_CNY] = config.dailyBudgetCny.coerceIn(0.1, 100.0)
+            prefs[Keys.AUTO_LITE_MODE_ON_BUDGET] = config.autoLiteModeOnBudget
+            prefs[Keys.FORCE_LITE_MODE] = config.forceLiteMode
         }
     }
 

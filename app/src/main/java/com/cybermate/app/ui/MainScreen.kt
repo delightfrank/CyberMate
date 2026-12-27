@@ -494,6 +494,7 @@ fun MainScreen(app: CyberMateApp) {
                             usageStats.todayCompletionTokens
                         )
                         val isOverBudget = todayCost >= config.dailyBudgetCny
+                        val isLiteModeActive = com.cybermate.app.agent.AgentEngine.isLiteModeActive(config, todayCost)
                         val todayUsageLabel = if (usageStats.todayRequests > 0) {
                             "今日 ¥${UsageRepository.formatCny(todayCost)} · ${usageStats.todayRequests}次"
                         } else ""
@@ -507,6 +508,7 @@ fun MainScreen(app: CyberMateApp) {
                             skills = skills,
                             todayUsageLabel = todayUsageLabel,
                             isOverBudget = isOverBudget,
+                            isLiteModeActive = isLiteModeActive,
                             onStartNewChat = { app.chatRepository.newSession() },
                             voiceHelper = voiceHelper,
                             streamingText = streamingText,
@@ -667,6 +669,27 @@ fun MainScreen(app: CyberMateApp) {
                                 verifyStatus = app.toolRegistry.verifySkillById(id)
                             }
                         },
+                        onVerifyAllSkills = {
+                            verifyStatus = "正在逐项运行 ${skills.size} 个技能验证用例..."
+                            scope.launch {
+                                var passCnt = 0
+                                var failCnt = 0
+                                val failedNames = mutableListOf<String>()
+                                for (s in app.skillRepository.skills.value) {
+                                    val res = app.toolRegistry.verifySkillById(s.id)
+                                    if (res.startsWith("✅")) passCnt += 1
+                                    else {
+                                        failCnt += 1
+                                        failedNames.add(s.name)
+                                    }
+                                }
+                                verifyStatus = if (failCnt == 0) {
+                                    "✅ 全部 $passCnt 个技能验证通过"
+                                } else {
+                                    "⚠️ 验证完成：$passCnt 个通过，$failCnt 个未通过 (${failedNames.joinToString("、")})"
+                                }
+                            }
+                        },
                         onDeleteSkill = { id -> app.skillRepository.deleteSkill(id) },
                         onRunSkillInChat = ::dispatchChatPrompt,
                         onAddLesson = { cat, content ->
@@ -692,6 +715,9 @@ fun MainScreen(app: CyberMateApp) {
                         },
                         onPruneExpiredMemories = {
                             app.memoryRepository.pruneExpiredMemories()
+                        },
+                        onDeduplicateMemories = {
+                            app.memoryRepository.deduplicateAndMergeMemories()
                         },
                         onClearAllMemories = {
                             app.memoryRepository.clearMemoriesOnly()

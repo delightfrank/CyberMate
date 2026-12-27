@@ -64,6 +64,7 @@ fun SkillsScreen(
     verifyStatus: String? = null,
     onCreateSkill: (name: String, desc: String, type: SkillType, schema: String, content: String, sampleParams: String, expectedKw: String) -> Unit,
     onVerifySkill: (String) -> Unit = {},
+    onVerifyAllSkills: () -> Unit = {},
     onDeleteSkill: (String) -> Unit,
     onRunSkillInChat: (prompt: String) -> Unit,
     onAddLesson: (LessonCategory, String) -> Unit,
@@ -157,6 +158,17 @@ fun SkillsScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("让搭子自造技能", fontSize = 12.sp, color = colors.cyan)
+                                }
+                            }
+                            if (skills.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    onClick = onVerifyAllSkills,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("一键验证全部技能 (${skills.size})", fontSize = 12.sp, color = colors.cyan)
                                 }
                             }
                             if (!verifyStatus.isNullOrBlank()) {

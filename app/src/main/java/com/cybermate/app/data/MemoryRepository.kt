@@ -66,19 +66,86 @@ class MemoryRepository(private val dir: File) {
         expiresAt: Long? = null,
         relatedRuleId: String? = null
     ): MemoryItem {
-        val resolvedExpiry = expiresAt ?: inferEventExpiryMillis(content)
+        val cleanContent = content.trim()
+        val cleanReason = reason.trim()
+        val cleanRuleId = relatedRuleId?.takeIf { it.isNotBlank() }
+        val resolvedExpiry = expiresAt ?: inferEventExpiryMillis(cleanContent)
+        val current = _memories.value
+
+        val dupIdx = current.indexOfFirst { existing ->
+            !existing.isExpired() &&
+                ((existing.relatedRuleId.isNullOrBlank() && cleanRuleId == null) || existing.relatedRuleId == cleanRuleId) &&
+                computeTextOverlapScore(existing.content, cleanContent) >= 0.55
+        }
+        if (dupIdx >= 0) {
+            val existing = current[dupIdx]
+            val mergedContent = if (cleanContent.length >= existing.content.length) cleanContent else existing.content
+            val mergedReason = mergeReasonStrings(existing.reason, cleanReason)
+            val mergedExpiry = resolvedExpiry ?: existing.expiresAt
+            val mergedItem = existing.copy(
+                category = category,
+                content = mergedContent,
+                reason = mergedReason,
+                createdAt = System.currentTimeMillis(),
+                expiresAt = mergedExpiry,
+                relatedRuleId = cleanRuleId ?: existing.relatedRuleId
+            )
+            val updated = listOf(mergedItem) + current.filterIndexed { i, _ -> i != dupIdx }
+            _memories.value = updated
+            persistMemories(updated)
+            return mergedItem
+        }
+
         val item = MemoryItem(
             id = "mem_${UUID.randomUUID().toString().take(8)}",
             category = category,
-            content = content.trim(),
-            reason = reason.trim(),
+            content = cleanContent,
+            reason = cleanReason,
             expiresAt = resolvedExpiry,
-            relatedRuleId = relatedRuleId?.takeIf { it.isNotBlank() }
+            relatedRuleId = cleanRuleId
         )
-        val updated = listOf(item) + _memories.value
+        val updated = listOf(item) + current
         _memories.value = updated
         persistMemories(updated)
         return item
+    }
+
+    @Synchronized
+    fun deduplicateAndMergeMemories(nowMillis: Long = System.currentTimeMillis()): Int {
+        val current = _memories.value
+        val activeSorted = current.filterNot { it.isExpired(nowMillis) }.sortedByDescending { it.createdAt }
+        val expired = current.filter { it.isExpired(nowMillis) }
+        if (activeSorted.size <= 1) return 0
+
+        val kept = mutableListOf<MemoryItem>()
+        var mergedCount = 0
+        for (candidate in activeSorted) {
+            val matchIdx = kept.indexOfFirst { existing ->
+                val sameRuleScope = (existing.relatedRuleId.isNullOrBlank() && candidate.relatedRuleId.isNullOrBlank()) ||
+                    existing.relatedRuleId == candidate.relatedRuleId
+                sameRuleScope && computeTextOverlapScore(existing.content, candidate.content) >= 0.55
+            }
+            if (matchIdx >= 0) {
+                mergedCount += 1
+                val existing = kept[matchIdx]
+                val richerContent = if (existing.content.length >= candidate.content.length) existing.content else candidate.content
+                val combinedReason = mergeReasonStrings(existing.reason, candidate.reason)
+                kept[matchIdx] = existing.copy(
+                    content = richerContent,
+                    reason = combinedReason,
+                    expiresAt = listOfNotNull(existing.expiresAt, candidate.expiresAt).maxOrNull(),
+                    relatedRuleId = existing.relatedRuleId ?: candidate.relatedRuleId
+                )
+            } else {
+                kept.add(candidate)
+            }
+        }
+        if (mergedCount > 0) {
+            val updated = kept + expired
+            _memories.value = updated
+            persistMemories(updated)
+        }
+        return mergedCount
     }
 
     @Synchronized
@@ -122,6 +189,7 @@ class MemoryRepository(private val dir: File) {
     ): Int {
         val activeIds = rules.filter { it.enabled && !it.archived }.map { it.id }.toSet()
         val scheduleClaims = listOf("当前已设", "已设叫醒", "已设闹钟", "已设提醒", "已设一次性")
+        val cascadeTag = "[关联规则已删除/停用，自动降级]"
         var expiredCount = 0
         val updated = _memories.value.map { item ->
             if (item.isExpired(nowMillis)) {
@@ -131,7 +199,17 @@ class MemoryRepository(private val dir: File) {
                 val staleScheduleClaim = activeIds.isEmpty() && scheduleClaims.any { item.content.contains(it) }
                 if (orphanRuleRef || staleScheduleClaim) {
                     expiredCount += 1
-                    item.copy(expiresAt = nowMillis - 1000L)
+                    val nextReason = if (item.reason.contains(cascadeTag)) {
+                        item.reason
+                    } else if (item.reason.isBlank()) {
+                        cascadeTag
+                    } else {
+                        "${item.reason} $cascadeTag"
+                    }
+                    item.copy(
+                        expiresAt = nowMillis - 1000L,
+                        reason = nextReason
+                    )
                 } else {
                     item
                 }
@@ -341,6 +419,44 @@ class MemoryRepository(private val dir: File) {
     }
 
     companion object {
+        private val MBTI_REGEX = Regex(
+            "(?<![a-z])(intj|intp|entj|entp|infj|infp|enfj|enfp|istj|isfj|estj|esfj|istp|isfp|estp|esfp)(?![a-z])"
+        )
+        private val NON_ALNUM_CJK_REGEX = Regex("[^a-z0-9\\u4e00-\\u9fa5]")
+        private val PROFILE_DEFAULTS = setOf("", "待观察", "暂无", "自然直接", "博士")
+
+        private fun normalizeForOverlap(text: String): String =
+            NON_ALNUM_CJK_REGEX.replace(text.trim().lowercase(), "")
+
+        private fun mergeReasonStrings(first: String, second: String): String {
+            val parts = (first.split('|') + second.split('|'))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            return parts.joinToString(" | ")
+        }
+
+        fun computeTextOverlapScore(a: String, b: String): Double {
+            val normA = normalizeForOverlap(a)
+            val normB = normalizeForOverlap(b)
+            if (normA.isBlank() || normB.isBlank()) return 0.0
+            val shorterLen = minOf(normA.length, normB.length)
+            if (shorterLen >= 4 && (normA.contains(normB) || normB.contains(normA))) {
+                return 1.0
+            }
+            val mbtiA = MBTI_REGEX.findAll(a.lowercase()).map { it.value }.toSet()
+            val mbtiB = MBTI_REGEX.findAll(b.lowercase()).map { it.value }.toSet()
+            if (mbtiA.isNotEmpty() && mbtiA.intersect(mbtiB).isNotEmpty()) {
+                return 0.9
+            }
+            if (normA.length < 2 || normB.length < 2) return 0.0
+            val biA = (0 until normA.length - 1).map { normA.substring(it, it + 2) }.toSet()
+            val biB = (0 until normB.length - 1).map { normB.substring(it, it + 2) }.toSet()
+            val unionSize = biA.union(biB).size
+            if (unionSize == 0) return 0.0
+            return biA.intersect(biB).size.toDouble() / unionSize.toDouble()
+        }
+
         fun inferEventExpiryMillis(
             content: String,
             nowMillis: Long = System.currentTimeMillis()
@@ -419,8 +535,39 @@ class MemoryRepository(private val dir: File) {
             )
 
             val active = memories.filterNot { it.isExpired(nowMillis) }
-            if (active.isNotEmpty() && maxMemories > 0) {
-                val events = active.filter { it.category == MemoryCategory.EVENT }.take(3)
+            val profileFields = listOf(
+                profile.sleepHabit,
+                profile.interests,
+                profile.preferences,
+                profile.frequentPlaces,
+                profile.communicationStyle,
+                profile.recentFocus,
+                profile.personality,
+                profile.customTags
+            ).map { it.trim() }.filter { it !in PROFILE_DEFAULTS }
+            val profileDigest = profileFields.joinToString(" ")
+            val normDigest = normalizeForOverlap(profileDigest)
+
+            val nonDuplicateActive = if (profileDigest.isBlank()) {
+                active
+            } else {
+                active.filter { m ->
+                    if (m.category == MemoryCategory.EVENT) {
+                        true
+                    } else {
+                        val normMem = normalizeForOverlap(m.content)
+                        val digestOverlap = computeTextOverlapScore(profileDigest, m.content) >= 0.65 ||
+                            (normMem.length >= 4 && normDigest.contains(normMem))
+                        val fieldOverlap = profileFields.any { f ->
+                            computeTextOverlapScore(f, m.content) >= 0.60
+                        }
+                        !(digestOverlap || fieldOverlap)
+                    }
+                }
+            }
+
+            if (nonDuplicateActive.isNotEmpty() && maxMemories > 0) {
+                val events = nonDuplicateActive.filter { it.category == MemoryCategory.EVENT }.take(3)
                 val qLower = queryText.trim().lowercase()
                 val tokens = buildSet {
                     Regex("[a-z0-9_\\-]{2,}").findAll(qLower).forEach { add(it.value) }
@@ -429,7 +576,7 @@ class MemoryRepository(private val dir: File) {
                         for (i in 0 until s.length - 1) add(s.substring(i, i + 2))
                     }
                 }
-                val others = active
+                val others = nonDuplicateActive
                     .filterNot { it.category == MemoryCategory.EVENT }
                     .sortedWith(
                         compareByDescending<MemoryItem> { item ->
@@ -445,7 +592,7 @@ class MemoryRepository(private val dir: File) {
                     if (selected.size >= maxMemories) break
                     if (selected.none { it.id == item.id }) selected.add(item)
                 }
-                sb.appendLine("\n【分层长期记忆 (生效共${active.size}条，按相关度注入${selected.size}条)】")
+                sb.appendLine("\n【分层长期记忆 (生效共${active.size}条，去重按相关度注入${selected.size}条)】")
                 selected.forEach { item ->
                     sb.appendLine("- [${item.category.label}] ${item.content}")
                 }

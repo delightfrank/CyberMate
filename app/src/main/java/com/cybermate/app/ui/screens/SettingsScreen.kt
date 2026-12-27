@@ -99,6 +99,8 @@ fun SettingsScreen(
     var allowAgentReadNotifications by remember(config) { mutableStateOf(config.allowAgentReadNotifications) }
     var ttsAutoSpeak by remember(config) { mutableStateOf(config.ttsAutoSpeak) }
     var dailyBudgetInput by remember(config) { mutableStateOf(config.dailyBudgetCny.toString()) }
+    var autoLiteModeOnBudget by remember(config) { mutableStateOf(config.autoLiteModeOnBudget) }
+    var forceLiteMode by remember(config) { mutableStateOf(config.forceLiteMode) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     fun currentEditedConfig(): ApiConfig = config.copy(
@@ -119,7 +121,9 @@ fun SettingsScreen(
         visionBaseUrl = visionBaseUrl,
         visionApiKey = visionApiKey,
         visionModelName = visionModelName,
-        dailyBudgetCny = dailyBudgetInput.toDoubleOrNull()?.coerceIn(0.1, 100.0) ?: config.dailyBudgetCny
+        dailyBudgetCny = dailyBudgetInput.toDoubleOrNull()?.coerceIn(0.1, 100.0) ?: config.dailyBudgetCny,
+        autoLiteModeOnBudget = autoLiteModeOnBudget,
+        forceLiteMode = forceLiteMode
     )
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -591,6 +595,24 @@ fun SettingsScreen(
                         onClick = { onSaveConfig(currentEditedConfig()) }
                     ) { Text("应用", fontSize = 12.sp) }
                 }
+                SettingsSwitchRow(
+                    title = "超预算自动进入精简省流模式",
+                    subtitle = "达到每日预算后自动削减工具定义、历史长度与输出上限",
+                    checked = autoLiteModeOnBudget,
+                    onCheckedChange = {
+                        autoLiteModeOnBudget = it
+                        onSaveConfig(currentEditedConfig().copy(autoLiteModeOnBudget = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "始终开启精简省流模式",
+                    subtitle = "手动强制压缩每轮上下文与回复长度，日常极致省钱",
+                    checked = forceLiteMode,
+                    onCheckedChange = {
+                        forceLiteMode = it
+                        onSaveConfig(currentEditedConfig().copy(forceLiteMode = it))
+                    }
+                )
                 Text(
                     text = "说明：费用按主流公开单价粗估，实际账单以模型服务商控制台为准。",
                     fontSize = 11.sp,

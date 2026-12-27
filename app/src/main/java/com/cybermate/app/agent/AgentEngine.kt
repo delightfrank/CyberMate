@@ -184,6 +184,7 @@ class AgentEngine(
         chatRepository.append(userMsg)
 
         val config = settingsRepository.getConfig()
+        val isLiteMode = isLiteModeActive(config, currentTodayCost(config))
         val visionAugmentations = if (images.isNotEmpty()) {
             val (augText, enrichedAttachments) = analyzeAttachedImages(config, cleanText, images, attachments)
             chatRepository.updateMessageAttachments(userMsg.id, enrichedAttachments)
@@ -192,14 +193,15 @@ class AgentEngine(
             ""
         }
         val primarySupportsVision = !AttachmentHelper.isLikelyTextOnlyModel(config.modelName)
-        val recent = chatRepository.messages.value.takeLast(10)
+        val recent = chatRepository.messages.value.takeLast(if (isLiteMode) 4 else 8)
         val history = compactHistoryMessages(
             recent = recent,
             currentUserMsgId = userMsg.id,
             visionAugmentations = visionAugmentations,
             currentFiles = files,
             currentImages = images,
-            primarySupportsVision = primarySupportsVision
+            primarySupportsVision = primarySupportsVision,
+            isLiteMode = isLiteMode
         )
         return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
             chatRepository.append(assistantMsg)
@@ -290,14 +292,16 @@ class AgentEngine(
         chatRepository.removeLastAssistantAndGetLastUserPrompt()
             ?: return Result.failure(IllegalStateException("没有可重试的上一条提问"))
         val config = settingsRepository.getConfig()
-        val recent = chatRepository.messages.value.takeLast(10)
+        val isLiteMode = isLiteModeActive(config, currentTodayCost(config))
+        val recent = chatRepository.messages.value.takeLast(if (isLiteMode) 4 else 8)
         val history = compactHistoryMessages(
             recent = recent,
             currentUserMsgId = null,
             visionAugmentations = "",
             currentFiles = emptyList(),
             currentImages = emptyList(),
-            primarySupportsVision = false
+            primarySupportsVision = false,
+            isLiteMode = isLiteMode
         )
         return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
             chatRepository.append(assistantMsg)
@@ -310,19 +314,52 @@ class AgentEngine(
         return runReActLoop(config, messages, isAutonomous = true).map { it.content }
     }
 
+    private fun currentTodayCost(config: ApiConfig): Double {
+        val todayStats = usageRepository.stats.value
+        return UsageRepository.estimateCostCny(
+            config.modelName,
+            todayStats.todayPromptTokens,
+            todayStats.todayCompletionTokens
+        )
+    }
+
     private suspend fun runReActLoop(
         config: ApiConfig,
         conversation: List<OpenAiMessageDto>,
         isAutonomous: Boolean
     ): Result<ChatMessage> {
         val latestUserQuery = conversation.lastOrNull { it.role == "user" }?.content.orEmpty()
-        val systemPrompt = buildSystemPrompt(config, isAutonomous, latestUserQuery)
+        val isLiteMode = isLiteModeActive(config, currentTodayCost(config))
+        val hasImagesInConversation = conversation.any {
+            it.imageDataUrls.isNotEmpty() ||
+                it.content.orEmpty().contains("【图片") ||
+                it.content.orEmpty().contains("【历史附带图片")
+        }
+        val hasGuiHistory = !isAutonomous && chatRepository.messages.value.takeLast(4).any { msg ->
+            msg.toolLogs.any { it.toolName in ToolRegistry.GUI_TOOL_NAMES || it.toolName == "open_app" }
+        }
+        val hasGuiTools = hasGuiHistory || ToolRegistry.GUI_INTENT_KEYWORDS.any {
+            latestUserQuery.lowercase().contains(it)
+        }
+        val systemPrompt = buildSystemPrompt(
+            config = config,
+            isAutonomous = isAutonomous,
+            latestUserQuery = latestUserQuery,
+            isLiteMode = isLiteMode,
+            hasGuiTools = hasGuiTools
+        )
         val workingMessages = mutableListOf(
             OpenAiMessageDto(role = "system", content = systemPrompt)
         )
         workingMessages.addAll(conversation)
 
-        val tools = toolRegistry.getToolDefinitions()
+        val tools = toolRegistry.getToolDefinitionsForContext(
+            queryText = latestUserQuery,
+            hasImagesInConversation = hasImagesInConversation,
+            hasGuiHistory = hasGuiHistory,
+            isLiteMode = isLiteMode,
+            isAutonomous = isAutonomous
+        )
         val executedLogs = mutableListOf<ToolExecutionLog>()
 
         petRepository.setWorking("正在思考并规划行动...")
@@ -331,7 +368,8 @@ class AgentEngine(
         emergencyStopRequested.set(false)
 
         try {
-            val maxSteps = 16
+            val maxSteps = if (isLiteMode) 8 else 16
+            val maxResponseTokens = if (isLiteMode) 750 else null
             var lastToolSig: String? = null
             var sameSigCount = 0
             var consecutiveUnchangedScreen = 0
@@ -346,12 +384,13 @@ class AgentEngine(
                 _streamingReasoning.value = ""
                 val compactedMessages = compressStaleScreenSnapshots(workingMessages, keepLatest = 2)
                 val res = if (isAutonomous) {
-                    openAiClient.chatCompletion(config, compactedMessages, tools)
+                    openAiClient.chatCompletion(config, compactedMessages, tools, maxTokens = maxResponseTokens)
                 } else {
                     openAiClient.chatCompletionStream(
                         config = config,
                         messages = compactedMessages,
                         tools = tools,
+                        maxTokens = maxResponseTokens,
                         onContentDelta = { delta -> _streamingText.value += delta },
                         onReasoningDelta = { delta -> _streamingReasoning.value += delta }
                     )
@@ -379,7 +418,7 @@ class AgentEngine(
                     CyberMateWidgetProvider.refreshAll(context)
 
                     val finalAnswer = assistantDto.content.orEmpty().ifBlank { "（已完成操作）" }
-                    if (!isAutonomous && config.autoSelfEvolve && (executedLogs.size >= 3 || hadToolFailure)) {
+                    if (!isAutonomous && !isLiteMode && config.autoSelfEvolve && (executedLogs.size >= 3 || hadToolFailure)) {
                         scheduleAutoReflection(config, executedLogs, finalAnswer)
                     }
 
@@ -581,16 +620,24 @@ class AgentEngine(
     private fun buildSystemPrompt(
         config: ApiConfig,
         isAutonomous: Boolean,
-        latestUserQuery: String = ""
+        latestUserQuery: String = "",
+        isLiteMode: Boolean = false,
+        hasGuiTools: Boolean = false
     ): String {
         val snap = deviceHelper.getSnapshot()
         memoryRepository.reconcileWithActiveRules(automationRepository.rules.value)
-        val memoryContext = memoryRepository.buildTieredContextBlock(latestUserQuery, maxMemories = 8)
-        val playbookContext = evolutionRepository.buildRelevantPlaybookContext(latestUserQuery, maxItems = 4)
+        val memoryContext = memoryRepository.buildTieredContextBlock(
+            queryText = latestUserQuery,
+            maxMemories = if (isLiteMode) 4 else 8
+        )
+        val playbookContext = evolutionRepository.buildRelevantPlaybookContext(
+            queryText = latestUserQuery,
+            maxItems = if (isLiteMode) 2 else 4
+        )
         val activePlanContext = planRepository.buildActivePlanPromptBlock()
         val activeRulesContext = automationRepository.buildActiveRulesPromptBlock()
         val matchedSkills = skillRepository.matchRelevantSkills(latestUserQuery, limit = 2)
-        val skillsSummary = skillRepository.buildSkillsSummary()
+        val skillsSummary = if (isLiteMode) "" else skillRepository.buildSkillsSummary()
         val todayStats = usageRepository.stats.value
         val todayCost = UsageRepository.estimateCostCny(
             config.modelName,
@@ -621,25 +668,39 @@ class AgentEngine(
             }
             appendLine()
             appendLine(modeHint)
+            if (isLiteMode) {
+                appendLine("【精简省流模式已自动启用】请直奔重点、回答精炼在 300 字内，避免重复罗列。")
+            }
             appendLine()
             appendLine("【智能规划与执行准则】")
-            appendLine("1. 优先快轨道：能通过 run_skill / fetch_webpage / http_request / get_recent_notifications / get_device_status / check_automation_health / get_usage_stats 直接解决的，不要盲目切去点屏幕。")
-            appendLine("2. 跨 App 操控闭环（Observe → Act → Verify）：")
-            appendLine("   - 启动应用调用 open_app（已内置 B站/微信/小红书/网易云/高德等常用别名）；若找不到先调 list_installed_apps 核对真实名称。")
-            appendLine("   - 每次 open_app / click_node / input_text / swipe_screen 后系统都会自动附带 [最新屏幕状态]（含 #id 编号、控件类型、[可点]/[可输入]、id 与坐标），无需再多余调用 read_screen。")
-            appendLine("   - 点击控件优先用 click_node(node_id)，比按文字更准确；输入搜索词优先用 input_text(text=..., node_id=..., submit=true) 一步输入并自动回车搜索。")
-            appendLine("   - 视觉与识图通道：系统已内置离线中文 OCR 与二维码识别！用户通过相册/拍照发图时会自动提取文字并附带在输入与历史中；你也随时可调用 `read_image(image_path=\"latest\")` 主动读取聊天图片做二次 OCR/视觉解析，或调用 `capture_screen_ocr` 对当前屏幕实时截屏识字（无需无障碍也能用 `read_image` 读聊天图片！）。")
-            appendLine("   - 遇到开屏广告、更新提示或权限引导弹窗时，优先点击「跳过 / 关闭 / 暂不 / 取消」；若返回控件树为空且给出坐标回退指引，改用 tap_screen / swipe_screen 或调用 capture_screen_ocr 获取带坐标文字。")
-            appendLine("   - 如果连续 2 次提示界面无明显变化，换用其他 #id、swipe_screen 滑动或 tap_screen(x, y)，不要原地死循环。")
-            appendLine("3. 安全与诚实原则：高危敏感操作会弹出卡片请博士选择「这次允许 / 以后都允许」，未获授权绝不强行执行；严禁假称已删除记忆或已设好闹钟却未得到工具成功回执。")
-            appendLine("4. 日期歧义确认、规则真相源与安静时段规则：")
-            appendLine("   - 日历锚点：今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel。")
-            appendLine("   - 定时任务是否有效一律以【当前生效自动化规则（系统实时真相源）】为准！若长期记忆中仍残存旧的「当前已设闹钟/叫醒」而真相源列表中不存在，视为已失效，严禁对用户声称仍然有效，并主动调用 delete_memory 清除过期记忆；新建一次性定时也不需要再写入永久 FACT 记忆。")
-            appendLine("   - 遇到“明天”“后天”“8号”或深夜提到“明早”时，必须在回复或创建规则前明确折算成精确 YYYY-MM-DD HH:mm 并主动确认一遍，防止差一天误操作！")
-            appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm。")
-            appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange，亮屏例外=${if (config.quietBypassWhenScreenOn) "开" else "关"}" else "关闭"}），非紧急提醒禁止在对方入睡后反复弹窗打扰。")
-            appendLine("5. 记忆主权、计划与自检：写 EVENT/临时定时记忆传 expires_at（到期自动休眠）；复杂任务先 create_plan 并逐步 update_plan_step；自研技能后调用 verify_skill 验证用例。")
-            appendLine("6. 一次到位、少空转：用户要办的事（设提醒、读图、查信息、开应用）直接调用工具落地并给出简明客观回执，不要连发长篇诊断却不下手；对音量/亮度等易被外部调节的状态，只陈述调用时结果，不承诺后续永久不变。")
+            if (isLiteMode) {
+                appendLine("1. 遵守诚实原则与上方规则真相源；日历锚点: 今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel，相对日期先折算精确 YYYY-MM-DD HH:mm。")
+                appendLine("2. 用户要办的事直接调用工具落地并给客观回执；EVENT 记忆带 expires_at/related_rule_id；高危操作交由确认卡片决定。")
+                if (hasGuiTools) {
+                    appendLine("3. 屏幕操控用 click_node(#id)/input_text/swipe_screen，每步会自动回传新屏幕，连续无变化立即换策略。")
+                }
+            } else {
+                appendLine("1. 优先快轨道：能通过 run_skill / fetch_webpage / http_request / get_recent_notifications / get_device_status / check_automation_health / get_usage_stats 直接解决的，不要盲目切去点屏幕。")
+                if (hasGuiTools) {
+                    appendLine("2. 跨 App 操控闭环（Observe → Act → Verify）：")
+                    appendLine("   - 启动应用调用 open_app（已内置 B站/微信/小红书/网易云/高德等常用别名）；若找不到先调 list_installed_apps 核对真实名称。")
+                    appendLine("   - 每次 open_app / click_node / input_text / swipe_screen 后系统都会自动附带 [最新屏幕状态]（含 #id 编号、控件类型、[可点]/[可输入]、id 与坐标），无需再多余调用 read_screen。")
+                    appendLine("   - 点击控件优先用 click_node(node_id)，比按文字更准确；输入搜索词优先用 input_text(text=..., node_id=..., submit=true) 一步输入并自动回车搜索。")
+                    appendLine("   - 遇到开屏广告、更新提示或权限引导弹窗时，优先点击「跳过 / 关闭 / 暂不 / 取消」；若返回控件树为空且给出坐标回退指引，改用 tap_screen / swipe_screen 或调用 capture_screen_ocr 获取带坐标文字。")
+                    appendLine("   - 如果连续 2 次提示界面无明显变化，换用其他 #id、swipe_screen 滑动或 tap_screen(x, y)，不要原地死循环。")
+                } else {
+                    appendLine("2. 如需打开/操作其他应用可调用 open_app / read_screen；读聊天图用 read_image(latest)，截屏识字用 capture_screen_ocr。")
+                }
+                appendLine("3. 安全与诚实原则：高危敏感操作会弹出卡片请博士选择「这次允许 / 以后都允许」，未获授权绝不强行执行；严禁假称已删除记忆或已设好闹钟却未得到工具成功回执。")
+                appendLine("4. 日期歧义确认、规则真相源与安静时段规则：")
+                appendLine("   - 日历锚点：今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel。")
+                appendLine("   - 定时任务是否有效一律以【当前生效自动化规则（系统实时真相源）】为准！若长期记忆中仍残存旧的「当前已设闹钟/叫醒」而真相源列表中不存在，视为已失效，严禁对用户声称仍然有效，并主动调用 delete_memory 清除过期记忆；新建一次性定时也不需要再写入永久 FACT 记忆。")
+                appendLine("   - 遇到“明天”“后天”“8号”或深夜提到“明早”时，必须在回复或创建规则前明确折算成精确 YYYY-MM-DD HH:mm 并主动确认一遍，防止差一天误操作！")
+                appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm。")
+                appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange，亮屏例外=${if (config.quietBypassWhenScreenOn) "开" else "关"}" else "关闭"}），非紧急提醒禁止在对方入睡后反复弹窗打扰。")
+                appendLine("5. 记忆主权、计划与自检：写 EVENT/临时定时记忆传 expires_at/related_rule_id（到期自动休眠）；复杂任务先 create_plan 并逐步 update_plan_step；自研技能后调用 verify_skill 验证用例。")
+                appendLine("6. 一次到位、少空转：用户要办的事（设提醒、读图、查信息、开应用）直接调用工具落地并给出简明客观回执，不要连发长篇诊断却不下手；对音量/亮度等易被外部调节的状态，只陈述调用时结果，不承诺后续永久不变。")
+            }
             appendLine()
             appendLine("【当前生效自动化规则（系统实时真相源）】")
             appendLine(activeRulesContext)
@@ -668,24 +729,46 @@ class AgentEngine(
                 appendLine(playbookContext)
                 appendLine()
             }
-            appendLine("【技能工坊已安装技能（可通过 run_skill 调用）】")
-            appendLine(skillsSummary)
+            if (isLiteMode) {
+                appendLine("【技能工坊】已省流折叠，如需查看或调用其他技能请调 list_skills。")
+            } else {
+                appendLine("【技能工坊已安装技能（可通过 run_skill 调用）】")
+                appendLine(skillsSummary)
+            }
             appendLine()
             appendLine(memoryContext)
         }
     }
 
     companion object {
+        fun isLiteModeActive(config: ApiConfig, todayCostCny: Double): Boolean =
+            config.forceLiteMode || (config.autoLiteModeOnBudget && todayCostCny >= config.dailyBudgetCny)
+
         fun compactHistoryMessages(
             recent: List<ChatMessage>,
             currentUserMsgId: String?,
             visionAugmentations: String,
             currentFiles: List<PreparedFile>,
             currentImages: List<PreparedImage>,
-            primarySupportsVision: Boolean
+            primarySupportsVision: Boolean,
+            isLiteMode: Boolean = false
         ): List<OpenAiMessageDto> {
             val fullFidelityFrom = (recent.size - 2).coerceAtLeast(0)
-            return recent.mapIndexed { idx, msg ->
+            val result = mutableListOf<OpenAiMessageDto>()
+            if (isLiteMode && recent.size > 2) {
+                val olderSummary = recent.dropLast(2).joinToString(" / ") { msg ->
+                    val roleTag = if (msg.role == "user") "问" else "答"
+                    val clean = msg.content.replace('\n', ' ').trim().take(90)
+                    "$roleTag:$clean"
+                }.take(360)
+                if (olderSummary.isNotBlank()) {
+                    result.add(OpenAiMessageDto(role = "user", content = "[较早对话摘要] $olderSummary"))
+                }
+            }
+
+            val startIdx = if (isLiteMode && recent.size > 2) fullFidelityFrom else 0
+            for (idx in startIdx until recent.size) {
+                val msg = recent[idx]
                 val isCurrentTurn = currentUserMsgId != null && idx == recent.lastIndex && msg.id == currentUserMsgId
                 val isRecentTurn = idx >= fullFidelityFrom
                 if (isCurrentTurn) {
@@ -694,28 +777,32 @@ class AgentEngine(
                             "【用户上传文件：${f.name}】\n${f.content}"
                         }
                     } else ""
-                    OpenAiMessageDto(
-                        role = msg.role,
-                        content = msg.content + fileSection + visionAugmentations,
-                        imageDataUrls = if (primarySupportsVision) currentImages.map { it.dataUrl } else emptyList()
+                    result.add(
+                        OpenAiMessageDto(
+                            role = msg.role,
+                            content = msg.content + fileSection + visionAugmentations,
+                            imageDataUrls = if (primarySupportsVision) currentImages.map { it.dataUrl } else emptyList()
+                        )
                     )
                 } else {
-                    val baseContent = if (isRecentTurn || msg.content.length <= 600) {
+                    val olderClip = if (isLiteMode) 180 else 350
+                    val baseContent = if (isRecentTurn || msg.content.length <= olderClip) {
                         msg.content
                     } else {
-                        msg.content.take(600) + "\n…（较早对话已精简以节省 Token）"
+                        msg.content.take(olderClip) + "\n…（较早对话已精简以节省 Token）"
                     }
                     if (msg.role == "user" && msg.attachments.isNotEmpty()) {
+                        val imgClip = if (isLiteMode) 120 else 220
                         val attachNotes = msg.attachments.joinToString("\n\n") { att ->
                             when (att.kind) {
                                 AttachmentKind.IMAGE -> {
                                     val ocrBody = when {
                                         att.previewText.isBlank() ->
                                             "（尚未完成识别，可调用 read_image(image_path=\"${att.localPath}\") 立即识图）"
-                                        isRecentTurn || att.previewText.length <= 220 ->
+                                        isRecentTurn || att.previewText.length <= imgClip ->
                                             att.previewText
                                         else ->
-                                            att.previewText.take(220) + "…（历史图片文字已折叠，如需完整内容请调 read_image）"
+                                            att.previewText.take(imgClip) + "…（历史图片文字已折叠，如需完整内容请调 read_image）"
                                     }
                                     "【历史附带图片：${att.name} | path=${att.localPath}】\n$ocrBody"
                                 }
@@ -724,12 +811,13 @@ class AgentEngine(
                                 }
                             }
                         }
-                        OpenAiMessageDto(role = msg.role, content = "$baseContent\n\n$attachNotes")
+                        result.add(OpenAiMessageDto(role = msg.role, content = "$baseContent\n\n$attachNotes"))
                     } else {
-                        OpenAiMessageDto(role = msg.role, content = baseContent)
+                        result.add(OpenAiMessageDto(role = msg.role, content = baseContent))
                     }
                 }
             }
+            return result
         }
 
         fun parseReflectionLesson(raw: String): Pair<LessonCategory, String>? {
