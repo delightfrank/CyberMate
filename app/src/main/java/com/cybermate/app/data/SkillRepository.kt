@@ -266,6 +266,25 @@ class SkillRepository(private val file: File) {
         }.trimEnd()
     }
 
+    fun buildCompactSkillsIndex(maxItems: Int = 10): String {
+        val list = _skills.value.take(maxItems)
+        if (list.isEmpty()) return "（暂无技能）"
+        return list.joinToString(" | ") { s ->
+            val conciseParams = extractConciseParamNames(s.parametersSchema)
+            if (conciseParams.isNotBlank()) "${s.id}:${s.name}($conciseParams)"
+            else "${s.id}:${s.name}"
+        }
+    }
+
+    private fun extractConciseParamNames(schema: String): String {
+        if (schema.isBlank()) return ""
+        val cleaned = Regex("\\([^)]*\\)|（[^）]*）").replace(schema, "")
+        return cleaned.split(',', '，', ';', '；')
+            .map { it.trim().split(' ', ':').firstOrNull().orEmpty().trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(",")
+    }
+
     fun matchRelevantSkills(query: String, limit: Int = 2): List<CustomSkill> =
         matchSkillsForQuery(_skills.value, query, limit)
 

@@ -81,8 +81,11 @@ class UsageRepository(private val file: File) {
         persistToFile(fresh)
     }
 
+    fun getTodaySnapshot(nowMillis: Long = System.currentTimeMillis()): UsageStats =
+        rolloverIfNewDay(_stats.value, currentDateKey(nowMillis))
+
     fun formatSummary(modelName: String): String {
-        val s = rolloverIfNewDay(_stats.value, currentDateKey())
+        val s = getTodaySnapshot()
         val todayCost = estimateCostCny(modelName, s.todayPromptTokens, s.todayCompletionTokens)
         val totalCost = estimateCostCny(modelName, s.totalPromptTokens, s.totalCompletionTokens)
         return """
@@ -96,6 +99,9 @@ class UsageRepository(private val file: File) {
     companion object {
         fun currentDateKey(nowMillis: Long = System.currentTimeMillis()): String =
             SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(nowMillis))
+
+        fun snapshotForToday(stats: UsageStats, nowMillis: Long = System.currentTimeMillis()): UsageStats =
+            rolloverIfNewDay(stats, currentDateKey(nowMillis))
 
         private fun rolloverIfNewDay(stats: UsageStats, todayKey: String): UsageStats {
             if (stats.todayDate == todayKey) return stats
@@ -124,6 +130,10 @@ class UsageRepository(private val file: File) {
                 (completionTokens / 1_000_000.0) * outPerMillion
         }
 
-        fun formatCny(amount: Double): String = String.format(Locale.US, "%.4f", amount)
+        fun formatCny(amount: Double): String = when {
+            amount <= 0.0 -> "0.00"
+            amount < 0.01 -> String.format(Locale.US, "%.4f", amount)
+            else -> String.format(Locale.US, "%.2f", amount)
+        }
     }
 }

@@ -101,6 +101,7 @@ fun SettingsScreen(
     var dailyBudgetInput by remember(config) { mutableStateOf(config.dailyBudgetCny.toString()) }
     var autoLiteModeOnBudget by remember(config) { mutableStateOf(config.autoLiteModeOnBudget) }
     var forceLiteMode by remember(config) { mutableStateOf(config.forceLiteMode) }
+    var hardBudgetFuseEnabled by remember(config) { mutableStateOf(config.hardBudgetFuseEnabled) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     fun currentEditedConfig(): ApiConfig = config.copy(
@@ -123,7 +124,8 @@ fun SettingsScreen(
         visionModelName = visionModelName,
         dailyBudgetCny = dailyBudgetInput.toDoubleOrNull()?.coerceIn(0.1, 100.0) ?: config.dailyBudgetCny,
         autoLiteModeOnBudget = autoLiteModeOnBudget,
-        forceLiteMode = forceLiteMode
+        forceLiteMode = forceLiteMode,
+        hardBudgetFuseEnabled = hardBudgetFuseEnabled
     )
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -542,10 +544,11 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val todayStats = UsageRepository.snapshotForToday(usageStats)
                 val todayCost = UsageRepository.estimateCostCny(
                     config.modelName,
-                    usageStats.todayPromptTokens,
-                    usageStats.todayCompletionTokens
+                    todayStats.todayPromptTokens,
+                    todayStats.todayCompletionTokens
                 )
                 val totalCost = UsageRepository.estimateCostCny(
                     config.modelName,
@@ -568,7 +571,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    text = "今日调用 ${usageStats.todayRequests} 次 · Token ${usageStats.todayTotalTokens}（输入 ${usageStats.todayPromptTokens} / 输出 ${usageStats.todayCompletionTokens}）· 约 ¥${UsageRepository.formatCny(todayCost)}",
+                    text = "今日调用 ${todayStats.todayRequests} 次 · Token ${todayStats.todayTotalTokens}（输入 ${todayStats.todayPromptTokens} / 输出 ${todayStats.todayCompletionTokens}）· 约 ¥${UsageRepository.formatCny(todayCost)}",
                     fontSize = 12.sp,
                     color = colors.textPrimary
                 )
@@ -611,6 +614,15 @@ fun SettingsScreen(
                     onCheckedChange = {
                         forceLiteMode = it
                         onSaveConfig(currentEditedConfig().copy(forceLiteMode = it))
+                    }
+                )
+                SettingsSwitchRow(
+                    title = "超预算硬熔断（停止自动与对话调用）",
+                    subtitle = "开启后一旦达到每日预算，立即阻断后续模型调用直至调高预算或关闭",
+                    checked = hardBudgetFuseEnabled,
+                    onCheckedChange = {
+                        hardBudgetFuseEnabled = it
+                        onSaveConfig(currentEditedConfig().copy(hardBudgetFuseEnabled = it))
                     }
                 )
                 Text(

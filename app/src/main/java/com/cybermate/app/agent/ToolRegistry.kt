@@ -537,12 +537,16 @@ class ToolRegistry(
                     null
                 }
                 if (content.isBlank()) "记忆内容不能为空" else {
-                    val saved = memoryRepository.addMemory(content, cat, reason, expiresAt, relatedRuleId)
-                    val expHint = saved.expiresAt?.let {
+                    val res = memoryRepository.addMemoryWithReceipt(content, cat, reason, expiresAt, relatedRuleId)
+                    val expHint = res.item.expiresAt?.let {
                         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
                         "（时效至 ${sdf.format(Date(it))}，过期后自动休眠）"
                     }.orEmpty()
-                    "已写入长期记忆 (id=${saved.id}, [${cat.label}]): $content$expHint"
+                    if (res.merged) {
+                        "已去重合并记忆 [action=merged, merged=true, id=${res.item.id}, category=${cat.name}]: 原内容「${res.previousContent?.take(40)}」→ 合并后「${res.item.content}」$expHint"
+                    } else {
+                        "已新建长期记忆 [action=created, merged=false, id=${res.item.id}, category=${cat.name}]: ${res.item.content}$expHint"
+                    }
                 }
             }
             "update_user_profile" -> {
@@ -600,7 +604,7 @@ class ToolRegistry(
                     quietEnd = cfg.quietEndHour,
                     bypassQuietHours = bypassQuiet,
                     bypassWhenScreenOn = cfg.quietBypassWhenScreenOn
-                ).message
+                ).toToolReceipt()
             }
             "check_automation_health" -> {
                 val activeCount = automationRepository.rules.value.count { it.enabled }
@@ -1337,7 +1341,12 @@ class ToolRegistry(
         val targetFile = File(resolvedPath)
         val targetCanonical = runCatching { targetFile.canonicalPath }.getOrDefault("")
         if (matchedAttachment == null && !targetCanonical.startsWith(attachmentsDirCanonical)) {
-            return "安全限制：仅允许读取当前对话的附件图片（请传入 'latest' 或图片名称）。"
+            return if (cleanArg.contains("..") || cleanArg.startsWith("/")) {
+                "安全限制：不允许读取会话附件目录之外的任意路径（请传入 'latest' 或附件文件名）。"
+            } else {
+                val names = recentImages.joinToString("、") { it.name }
+                "当前对话里未找到名为「$cleanArg」的图片附件（可用图片：$names；请传入 'latest' 或上述文件名，或请博士重新发图）。"
+            }
         }
         if (!targetFile.exists()) {
             return "未找到图片缓存文件（${targetFile.name} 可能已被系统清理），请博士重新发送该图片。"

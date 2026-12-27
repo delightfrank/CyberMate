@@ -17,6 +17,13 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+data class MemorySaveResult(
+    val item: MemoryItem,
+    val merged: Boolean,
+    val mergedFromId: String? = null,
+    val previousContent: String? = null
+)
+
 class MemoryRepository(private val dir: File) {
     constructor(context: Context) : this(context.filesDir)
 
@@ -65,7 +72,16 @@ class MemoryRepository(private val dir: File) {
         reason: String = "",
         expiresAt: Long? = null,
         relatedRuleId: String? = null
-    ): MemoryItem {
+    ): MemoryItem = addMemoryWithReceipt(content, category, reason, expiresAt, relatedRuleId).item
+
+    @Synchronized
+    fun addMemoryWithReceipt(
+        content: String,
+        category: MemoryCategory = MemoryCategory.FACT,
+        reason: String = "",
+        expiresAt: Long? = null,
+        relatedRuleId: String? = null
+    ): MemorySaveResult {
         val cleanContent = content.trim()
         val cleanReason = reason.trim()
         val cleanRuleId = relatedRuleId?.takeIf { it.isNotBlank() }
@@ -93,7 +109,12 @@ class MemoryRepository(private val dir: File) {
             val updated = listOf(mergedItem) + current.filterIndexed { i, _ -> i != dupIdx }
             _memories.value = updated
             persistMemories(updated)
-            return mergedItem
+            return MemorySaveResult(
+                item = mergedItem,
+                merged = true,
+                mergedFromId = existing.id,
+                previousContent = existing.content
+            )
         }
 
         val item = MemoryItem(
@@ -107,7 +128,7 @@ class MemoryRepository(private val dir: File) {
         val updated = listOf(item) + current
         _memories.value = updated
         persistMemories(updated)
-        return item
+        return MemorySaveResult(item = item, merged = false)
     }
 
     @Synchronized

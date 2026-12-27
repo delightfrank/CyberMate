@@ -48,6 +48,7 @@ class SettingsRepository(private val context: Context) {
         val DAILY_BUDGET_CNY = doublePreferencesKey("daily_budget_cny")
         val AUTO_LITE_MODE_ON_BUDGET = booleanPreferencesKey("auto_lite_mode_on_budget")
         val FORCE_LITE_MODE = booleanPreferencesKey("force_lite_mode")
+        val HARD_BUDGET_FUSE_ENABLED = booleanPreferencesKey("hard_budget_fuse_enabled")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -88,7 +89,8 @@ class SettingsRepository(private val context: Context) {
             quietBypassWhenScreenOn = prefs[Keys.QUIET_BYPASS_WHEN_SCREEN_ON] ?: true,
             dailyBudgetCny = (prefs[Keys.DAILY_BUDGET_CNY] ?: 2.0).coerceIn(0.1, 100.0),
             autoLiteModeOnBudget = prefs[Keys.AUTO_LITE_MODE_ON_BUDGET] ?: true,
-            forceLiteMode = prefs[Keys.FORCE_LITE_MODE] ?: false
+            forceLiteMode = prefs[Keys.FORCE_LITE_MODE] ?: false,
+            hardBudgetFuseEnabled = prefs[Keys.HARD_BUDGET_FUSE_ENABLED] ?: false
         )
     }
 
@@ -123,6 +125,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.DAILY_BUDGET_CNY] = config.dailyBudgetCny.coerceIn(0.1, 100.0)
             prefs[Keys.AUTO_LITE_MODE_ON_BUDGET] = config.autoLiteModeOnBudget
             prefs[Keys.FORCE_LITE_MODE] = config.forceLiteMode
+            prefs[Keys.HARD_BUDGET_FUSE_ENABLED] = config.hardBudgetFuseEnabled
         }
     }
 

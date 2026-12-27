@@ -62,6 +62,7 @@ data class ApiConfig(
     val dailyBudgetCny: Double = 2.0,
     val autoLiteModeOnBudget: Boolean = true,
     val forceLiteMode: Boolean = false,
+    val hardBudgetFuseEnabled: Boolean = false,
     val trustedActionKeys: Set<String> = emptySet(),
     val visionBaseUrl: String = "",
     val visionApiKey: String = "",

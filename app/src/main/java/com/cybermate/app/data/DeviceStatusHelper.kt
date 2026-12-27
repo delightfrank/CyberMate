@@ -33,8 +33,13 @@ import java.util.Locale
 
 data class NotificationDispatchResult(
     val delivered: Boolean,
+    val suppressed: Boolean = false,
+    val reason: String = "delivered",
     val message: String
-)
+) {
+    fun toToolReceipt(): String =
+        "[delivered=$delivered, suppressed=$suppressed, reason=$reason] $message"
+}
 
 data class DeviceSnapshot(
     val batteryPct: Int,
@@ -223,6 +228,7 @@ class DeviceStatusHelper(private val context: Context) {
         bypassQuietHours: Boolean = false,
         bypassWhenScreenOn: Boolean = false
     ): NotificationDispatchResult {
+        var nightOwlBypassed = false
         var nightOwlNote = ""
         if (quietEnabled && !bypassQuietHours &&
             QuietHoursGuard.isInQuietHours(startHour = quietStart, endHour = quietEnd)
@@ -230,11 +236,14 @@ class DeviceStatusHelper(private val context: Context) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val isScreenOn = pm?.isInteractive == true
             if (bypassWhenScreenOn && isScreenOn) {
+                nightOwlBypassed = true
                 nightOwlNote = "（熬夜亮屏活跃例外放行）"
             } else {
                 val range = QuietHoursGuard.formatQuietRange(quietStart, quietEnd)
                 return NotificationDispatchResult(
                     delivered = false,
+                    suppressed = true,
+                    reason = "quiet_hours_asleep",
                     message = "处于安静免打扰时段 ($range) 且屏幕已休眠，已静默记录未弹出通知：$title"
                 )
             }
@@ -245,12 +254,16 @@ class DeviceStatusHelper(private val context: Context) {
         ) {
             return NotificationDispatchResult(
                 delivered = false,
+                suppressed = true,
+                reason = "missing_post_notifications_permission",
                 message = "发送通知失败：缺少系统 POST_NOTIFICATIONS 通知权限，请前往「权限中心」开启。"
             )
         }
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             return NotificationDispatchResult(
                 delivered = false,
+                suppressed = true,
+                reason = "system_notifications_disabled",
                 message = "发送通知失败：系统层面已关闭 CyberMate 通知总开关，请前往「权限中心」开启。"
             )
         }
@@ -286,9 +299,20 @@ class DeviceStatusHelper(private val context: Context) {
 
         return runCatching {
             nm.notify((System.currentTimeMillis() % 100000).toInt(), notification)
-            NotificationDispatchResult(true, "已发送系统通知：$title - ${body}$nightOwlNote")
+            val reasonTag = if (nightOwlBypassed) "quiet_hours_screen_on_bypass" else "delivered"
+            NotificationDispatchResult(
+                delivered = true,
+                suppressed = false,
+                reason = reasonTag,
+                message = "已发送系统通知：$title - ${body}$nightOwlNote"
+            )
         }.getOrElse { err ->
-            NotificationDispatchResult(false, "发送系统通知失败：${err.message}")
+            NotificationDispatchResult(
+                delivered = false,
+                suppressed = false,
+                reason = "dispatch_error",
+                message = "发送系统通知失败：${err.message}"
+            )
         }
     }
 }

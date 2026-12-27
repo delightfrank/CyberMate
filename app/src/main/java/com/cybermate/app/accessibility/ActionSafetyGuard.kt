@@ -99,7 +99,7 @@ object ActionSafetyGuard {
         appLabel: String = "",
         screenWidth: Int = 1080,
         screenHeight: Int = 2400,
-        maxItems: Int = 80
+        maxItems: Int = 45
     ): String {
         if (nodes.isEmpty()) {
             val midX = screenWidth / 2
@@ -113,21 +113,34 @@ object ActionSafetyGuard {
                 "- 底部导航/操作栏参考：($midX, $botY)\n" +
                 "如无法识别控件树，可改用 tap_screen(x, y)、swipe_screen 或 global_action(\"back\") 尝试交互；若需精准识图，也可请用户截图拍照发给你分析后再按坐标点击。"
         }
+        val safeMax = maxItems.coerceAtLeast(1)
+        val displayNodes = if (nodes.size <= safeMax) {
+            nodes
+        } else {
+            val interactive = nodes.filter { it.clickable || it.editable }
+            if (interactive.size >= safeMax) {
+                interactive.take(safeMax)
+            } else {
+                val interactiveSet = interactive.toHashSet()
+                val fillers = nodes.filterNot { it in interactiveSet }.take(safeMax - interactive.size)
+                val keptSet = (interactive + fillers).toHashSet()
+                nodes.filter { it in keptSet }
+            }
+        }
         val appTitle = if (appLabel.isNotBlank() && appLabel != packageName) "$appLabel ($packageName)" else packageName
         val sb = StringBuilder()
-        sb.appendLine("当前应用: $appTitle | 屏幕: ${screenWidth}x${screenHeight} | 有效控件 ${nodes.size} 个（展示前 ${minOf(nodes.size, maxItems)} 个）：")
-        nodes.take(maxItems).forEachIndexed { idx, node ->
+        sb.appendLine("应用: $appTitle | ${screenWidth}x${screenHeight} | 控件 ${displayNodes.size}/${nodes.size}：")
+        displayNodes.forEachIndexed { idx, node ->
             val idNum = if (node.index > 0) node.index else idx + 1
-            val label = bestLabel(node).replace("\n", " ").take(50)
+            val label = bestLabel(node).replace("\n", " ").take(45)
             val flags = buildList {
-                if (node.clickable) add("可点")
-                if (node.editable) add("可输入")
-                if (node.shortClass.isNotBlank()) add(node.shortClass)
+                if (node.clickable) add("点")
+                if (node.editable) add("输")
             }.joinToString("|")
-            val flagText = if (flags.isNotEmpty()) " [$flags]" else ""
-            val resPart = if (node.resourceId.isNotBlank()) " (id=${node.resourceId})" else ""
+            val flagText = if (flags.isNotEmpty()) "[$flags]" else ""
+            val resPart = if (label.isBlank() && node.resourceId.isNotBlank()) " (id=${node.resourceId})" else ""
             val labelPart = if (label.isNotBlank()) " \"$label\"" else " \"<图标>\""
-            sb.appendLine("#$idNum$flagText$labelPart$resPart @(${node.centerX},${node.centerY})")
+            sb.appendLine("#$idNum$flagText$labelPart$resPart (${node.centerX},${node.centerY})")
         }
         return sb.toString().trim()
     }
