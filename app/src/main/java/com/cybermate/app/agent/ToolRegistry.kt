@@ -112,6 +112,7 @@ class ToolRegistry(
                 putJsonObject("category") { put("type", "string"); put("description", "FACT, PREFERENCE, EVENT, NOTE 之一") }
                 putJsonObject("reason") { put("type", "string"); put("description", "可选：何时或因何记住该信息") }
                 putJsonObject("expires_at") { put("type", "string"); put("description", "可选：EVENT 失效时间，如 2026-12-28 10:00 或 +24h") }
+                putJsonObject("related_rule_id") { put("type", "string"); put("description", "可选：关联的自动化规则 id，规则结束或删除时记忆自动失效") }
             },
             required = listOf("content")
         ),
@@ -121,7 +122,7 @@ class ToolRegistry(
             properties = buildJsonObject {
                 putJsonObject("field") {
                     put("type", "string")
-                    put("description", "nickname, sleepHabit, interests, preferences, frequentPlaces, communicationStyle, recentFocus 之一")
+                    put("description", "nickname, sleepHabit, interests, preferences, frequentPlaces, communicationStyle, recentFocus, personality(人格/MBTI), customTags(自定义标签) 之一")
                 }
                 putJsonObject("value") { put("type", "string"); put("description", "更新后的内容") }
                 putJsonObject("reason") { put("type", "string"); put("description", "可选：此次画像修改依据") }
@@ -147,7 +148,7 @@ class ToolRegistry(
             properties = buildJsonObject {
                 putJsonObject("field") {
                     put("type", "string")
-                    put("description", "nickname, sleepHabit, interests, preferences, frequentPlaces, communicationStyle, recentFocus 之一")
+                    put("description", "nickname, sleepHabit, interests, preferences, frequentPlaces, communicationStyle, recentFocus, personality, customTags 之一")
                 }
                 putJsonObject("reason") { put("type", "string"); put("description", "清除原因，默认用户要求清除") }
             },
@@ -211,8 +212,29 @@ class ToolRegistry(
         ),
         toolDef(
             name = "list_automation_rules",
-            description = "查看当前所有自动化规则的 id、开关、触发设置、已执行次数与终止条件。",
-            properties = buildJsonObject {}
+            description = "查看当前生效与停用的自动化规则（默认隐藏已归档历史规则，可传 include_archived=true 查看全部）。",
+            properties = buildJsonObject {
+                putJsonObject("include_archived") { put("type", "boolean"); put("description", "可选：是否包含已归档历史规则，默认 false") }
+            }
+        ),
+        toolDef(
+            name = "archive_automation_rule",
+            description = "归档已停用规则以保持清单整洁（传入规则 ID/名称，或传 'all_disabled' 一键归档全部已停用规则）。",
+            properties = buildJsonObject {
+                putJsonObject("rule_id_or_name") { put("type", "string"); put("description", "规则 ID/名称，或 'all_disabled'") }
+                putJsonObject("archived") { put("type", "boolean"); put("description", "true 归档(默认) / false 恢复") }
+            },
+            required = listOf("rule_id_or_name")
+        ),
+        toolDef(
+            name = "update_quiet_hours",
+            description = "调整安静免打扰时段与熬夜亮屏例外设置（例如将 23-07 改为 01-08，或开启亮屏时不静默）。",
+            properties = buildJsonObject {
+                putJsonObject("enabled") { put("type", "boolean"); put("description", "是否开启安静免打扰") }
+                putJsonObject("start_hour") { put("type", "integer"); put("description", "开始小时 0-23") }
+                putJsonObject("end_hour") { put("type", "integer"); put("description", "结束小时 0-23") }
+                putJsonObject("bypass_when_screen_on") { put("type", "boolean"); put("description", "熬夜亮屏使用手机时是否例外放行通知") }
+            }
         ),
         toolDef(
             name = "update_automation_rule",
@@ -361,6 +383,7 @@ class ToolRegistry(
                 putJsonObject("description") { put("type", "string"); put("description", "技能用途说明") }
                 putJsonObject("type") { put("type", "string"); put("description", "HTTP_TEMPLATE, WORKFLOW_PLAYBOOK, PROMPT_TOOL 之一") }
                 putJsonObject("parameters_schema") { put("type", "string"); put("description", "参数说明，如 city (城市名), keyword (关键词)") }
+                putJsonObject("trigger_keywords") { put("type", "string"); put("description", "可选：逗号分隔的触发推荐关键词，如 天气,温度,穿搭") }
                 putJsonObject("content") { put("type", "string"); put("description", "技能模板正文（可用 {{参数名}} 占位；HTTP_TEMPLATE 可写 URL 或 'POST https://...\\nBODY:{...}'）") }
                 putJsonObject("sample_params_json") { put("type", "string"); put("description", "可选验证样例参数 JSON，如 {\"city\":\"北京\"}") }
                 putJsonObject("expected_keyword") { put("type", "string"); put("description", "可选验证预期返回关键词，供 verify_skill 校验") }
@@ -487,13 +510,14 @@ class ToolRegistry(
                     .getOrDefault(MemoryCategory.FACT)
                 val reason = args.str("reason")
                 val expRaw = args.str("expires_at")
+                val relatedRuleId = args.str("related_rule_id").ifBlank { null }
                 val expiresAt = if (expRaw.isNotBlank()) {
                     AutomationScheduler.parseOneShotTrigger(expRaw).triggerAtMillis
                 } else {
                     null
                 }
                 if (content.isBlank()) "记忆内容不能为空" else {
-                    val saved = memoryRepository.addMemory(content, cat, reason, expiresAt)
+                    val saved = memoryRepository.addMemory(content, cat, reason, expiresAt, relatedRuleId)
                     val expHint = saved.expiresAt?.let {
                         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
                         "（时效至 ${sdf.format(Date(it))}，过期后自动休眠）"
@@ -545,7 +569,8 @@ class ToolRegistry(
                     quietEnabled = cfg.quietHoursEnabled,
                     quietStart = cfg.quietStartHour,
                     quietEnd = cfg.quietEndHour,
-                    bypassQuietHours = bypassQuiet
+                    bypassQuietHours = bypassQuiet,
+                    bypassWhenScreenOn = cfg.quietBypassWhenScreenOn
                 ).message
             }
             "check_automation_health" -> {
@@ -612,16 +637,72 @@ class ToolRegistry(
                 }
             }
             "list_automation_rules" -> {
-                val rules = automationRepository.rules.value
-                if (rules.isEmpty()) "当前没有任何自动化规则" else rules.joinToString("\n") { r ->
-                    val lim = if (r.maxRuns > 0) "/上限${r.maxRuns}" else ""
-                    val stopTag = if (r.stopOnSuccess) " | 成功即停" else ""
-                    val nextLabel = if (r.enabled) {
-                        val l = AutomationScheduler.formatNextTriggerLabel(r.triggerType, r.triggerValue)
-                        if (l.isNotBlank()) " | $l" else ""
-                    } else ""
-                    "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}] (${r.triggerType.label} ${r.triggerValue}$nextLabel, 已运行${r.runCount}次$lim$stopTag)"
+                val includeArchived = args["include_archived"]?.jsonPrimitive?.booleanOrNull ?: false
+                val allRules = automationRepository.rules.value
+                val archivedCount = allRules.count { it.archived }
+                val shown = if (includeArchived) allRules else allRules.filterNot { it.archived }
+                if (shown.isEmpty()) {
+                    if (archivedCount > 0) {
+                        "当前没有活跃/待用自动化规则（另有 $archivedCount 条已归档历史规则，传入 include_archived=true 可查看）。"
+                    } else {
+                        "当前没有任何自动化规则"
+                    }
+                } else {
+                    val body = shown.joinToString("\n") { r ->
+                        val lim = if (r.maxRuns > 0) "/上限${r.maxRuns}" else ""
+                        val stopTag = if (r.stopOnSuccess) " | 成功即停" else ""
+                        val archTag = if (r.archived) " | 已归档" else ""
+                        val nextLabel = if (r.enabled && !r.archived) {
+                            val l = AutomationScheduler.formatNextTriggerLabel(r.triggerType, r.triggerValue)
+                            if (l.isNotBlank()) " | $l" else ""
+                        } else ""
+                        "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}$archTag] (${r.triggerType.label} ${r.triggerValue}$nextLabel, 已运行${r.runCount}次$lim$stopTag)"
+                    }
+                    if (!includeArchived && archivedCount > 0) {
+                        "$body\n（另有 $archivedCount 条已归档历史规则未展示）"
+                    } else {
+                        body
+                    }
                 }
+            }
+            "archive_automation_rule" -> {
+                val target = args.str("rule_id_or_name")
+                val archived = args["archived"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (target.equals("all_disabled", ignoreCase = true) && archived) {
+                    val cnt = automationRepository.archiveAllDisabled()
+                    "已一键归档 $cnt 条停用规则。"
+                } else {
+                    val existing = automationRepository.findRuleByNameOrId(target)
+                    if (existing == null) {
+                        "未找到规则：$target"
+                    } else {
+                        if (archived) scheduler.cancelRule(existing.id)
+                        automationRepository.archiveRule(existing.id, archived)
+                        if (archived) {
+                            memoryRepository.expireMemoriesForRule(existing.id, existing.name)
+                            "已归档规则「${existing.name}」并同步休眠关联记忆。"
+                        } else {
+                            "已从归档恢复规则「${existing.name}」（保持停用态，可在规则页开启）。"
+                        }
+                    }
+                }
+            }
+            "update_quiet_hours" -> {
+                val cur = settingsRepository.getConfig()
+                val nextEnabled = args["enabled"]?.jsonPrimitive?.booleanOrNull ?: cur.quietHoursEnabled
+                val nextStart = args["start_hour"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceIn(0, 23) ?: cur.quietStartHour
+                val nextEnd = args["end_hour"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceIn(0, 23) ?: cur.quietEndHour
+                val nextScreenOn = args["bypass_when_screen_on"]?.jsonPrimitive?.booleanOrNull ?: cur.quietBypassWhenScreenOn
+                settingsRepository.saveConfig(
+                    cur.copy(
+                        quietHoursEnabled = nextEnabled,
+                        quietStartHour = nextStart,
+                        quietEndHour = nextEnd,
+                        quietBypassWhenScreenOn = nextScreenOn
+                    )
+                )
+                val range = com.cybermate.app.security.QuietHoursGuard.formatQuietRange(nextStart, nextEnd)
+                "已更新免打扰设置：${if (nextEnabled) "开启 $range" else "已关闭"} | 熬夜亮屏例外=${if (nextScreenOn) "开启（亮屏时不静默）" else "关闭"}"
             }
             "update_automation_rule" -> {
                 val target = args.str("rule_id_or_name")
@@ -890,6 +971,7 @@ class ToolRegistry(
                     SkillType.valueOf(args.str("type", "PROMPT_TOOL").uppercase())
                 }.getOrDefault(SkillType.PROMPT_TOOL)
                 val schema = args.str("parameters_schema")
+                val triggerKw = args.str("trigger_keywords")
                 val content = args.str("content")
                 val sampleParams = args.str("sample_params_json")
                 val expectedKw = args.str("expected_keyword")
@@ -903,7 +985,8 @@ class ToolRegistry(
                         parametersSchema = schema,
                         content = content,
                         sampleParamsJson = sampleParams,
-                        expectedKeyword = expectedKw
+                        expectedKeyword = expectedKw,
+                        triggerKeywords = triggerKw
                     )
                     "已创建/更新自定义技能「${created.name}」(id=${created.id}, 类型=${created.type.label}, v${created.version})"
                 }
@@ -1079,6 +1162,9 @@ class ToolRegistry(
     ): String {
         val cfg = settingsRepository.getConfig()
         val recentImages = chatRepository.findRecentImageAttachments(limit = 6)
+        if (recentImages.isEmpty()) {
+            return "当前对话里还没有收到任何图片附件，请博士先点击输入框左侧「+ -> 拍照识图 / 相册图片」发送图片后再试。"
+        }
         val cleanArg = imagePathArg.trim()
         val attachmentsDirCanonical = File(context.cacheDir, "attachments").canonicalPath
 

@@ -145,7 +145,7 @@ class AutomationRepository(private val fileDir: File) {
 
     fun detectConflicts(candidate: AutomationRule, ignoreRuleId: String? = null): List<AutomationRule> {
         return _rules.value.filter { existing ->
-            if (!existing.enabled) return@filter false
+            if (!existing.enabled || existing.archived) return@filter false
             if (ignoreRuleId != null && existing.id == ignoreRuleId) return@filter false
             if (existing.name.equals(candidate.name, ignoreCase = true)) return@filter true
 
@@ -250,7 +250,7 @@ class AutomationRepository(private val fileDir: File) {
     }
 
     fun buildActiveRulesPromptBlock(nowMillis: Long = System.currentTimeMillis()): String {
-        val active = _rules.value.filter { it.enabled }
+        val active = _rules.value.filter { it.enabled && !it.archived }
         if (active.isEmpty()) {
             return "当前没有任何处于启用状态的自动化规则。"
         }
@@ -260,6 +260,34 @@ class AutomationRepository(private val fileDir: File) {
             val hint = if (nextLabel.isNotBlank()) " | $nextLabel" else ""
             "- 「${r.name}」(id=${r.id}) [${r.triggerType.label} ${r.triggerValue}$hint | $lim]"
         }
+    }
+
+    @Synchronized
+    fun archiveRule(id: String, archived: Boolean): AutomationRule? {
+        return updateRule(id) { rule ->
+            rule.copy(
+                archived = archived,
+                enabled = if (archived) false else rule.enabled
+            )
+        }
+    }
+
+    @Synchronized
+    fun archiveAllDisabled(): Int {
+        var count = 0
+        val updated = _rules.value.map { rule ->
+            if (!rule.enabled && !rule.archived) {
+                count += 1
+                rule.copy(archived = true)
+            } else {
+                rule
+            }
+        }
+        if (count > 0) {
+            _rules.value = updated
+            persistRules(updated)
+        }
+        return count
     }
 
     @Synchronized
@@ -280,7 +308,7 @@ class AutomationRepository(private val fileDir: File) {
                 if (shouldDisable) {
                     autoDisabled = true
                     termReason = when {
-                        hitOneShot -> "一次性定时已执行，自动停用"
+                        hitOneShot -> if (success) "一次性定时已执行，自动停用并归档" else "一次性定时已执行，自动停用"
                         hitMaxRuns -> "已达到最大执行次数 (${rule.maxRuns}次)，自动停用"
                         else -> "已达成成功一次即止条件，自动停用"
                     }
@@ -289,6 +317,7 @@ class AutomationRepository(private val fileDir: File) {
                     runCount = nextCount,
                     consecutiveFailures = if (success) 0 else rule.consecutiveFailures + 1,
                     enabled = if (shouldDisable) false else rule.enabled,
+                    archived = if (hitOneShot && success) true else rule.archived,
                     lastRunAt = now,
                     lastResult = summary.take(120)
                 )

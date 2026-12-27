@@ -114,7 +114,9 @@ fun ProfileScreen(
                         Triple("preferences", "偏好习惯", profile.preferences),
                         Triple("frequentPlaces", "常驻环境", profile.frequentPlaces),
                         Triple("communicationStyle", "沟通风格", profile.communicationStyle),
-                        Triple("recentFocus", "近期关注", profile.recentFocus)
+                        Triple("recentFocus", "近期关注", profile.recentFocus),
+                        Triple("personality", "人格 / MBTI", profile.personality),
+                        Triple("customTags", "自定义标签", profile.customTags)
                     )
                     fields.forEachIndexed { idx, (key, label, value) ->
                         val audit = latestAudit(key)
@@ -313,6 +315,8 @@ fun ProfileScreen(
         var interests by remember { mutableStateOf(profile.interests) }
         var prefs by remember { mutableStateOf(profile.preferences) }
         var focus by remember { mutableStateOf(profile.recentFocus) }
+        var personality by remember { mutableStateOf(profile.personality) }
+        var customTags by remember { mutableStateOf(profile.customTags) }
 
         AlertDialog(
             containerColor = colors.surface,
@@ -325,6 +329,8 @@ fun ProfileScreen(
                     OutlinedTextField(value = interests, onValueChange = { interests = it }, label = { Text("兴趣爱好") })
                     OutlinedTextField(value = prefs, onValueChange = { prefs = it }, label = { Text("偏好习惯") })
                     OutlinedTextField(value = focus, onValueChange = { focus = it }, label = { Text("近期关注") })
+                    OutlinedTextField(value = personality, onValueChange = { personality = it }, label = { Text("人格 / MBTI") })
+                    OutlinedTextField(value = customTags, onValueChange = { customTags = it }, label = { Text("自定义标签") })
                 }
             },
             confirmButton = {
@@ -337,7 +343,9 @@ fun ProfileScreen(
                                 sleepHabit = sleep,
                                 interests = interests,
                                 preferences = prefs,
-                                recentFocus = focus
+                                recentFocus = focus,
+                                personality = personality,
+                                customTags = customTags
                             )
                         )
                         editingProfile = false

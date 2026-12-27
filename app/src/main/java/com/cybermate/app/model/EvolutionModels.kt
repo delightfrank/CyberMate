@@ -16,6 +16,7 @@ data class CustomSkill(
     val description: String,
     val type: SkillType,
     val parametersSchema: String = "",
+    val triggerKeywords: String = "",
     val content: String,
     val sampleParamsJson: String = "",
     val expectedKeyword: String = "",

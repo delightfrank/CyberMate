@@ -76,16 +76,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.agent.ConfirmationDecision
 import com.cybermate.app.agent.PendingConfirmation
 import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.DeviceSnapshot
+import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PreparedFile
 import com.cybermate.app.data.PreparedImage
+import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.data.VoiceAssistantHelper
 import com.cybermate.app.model.AgentPlan
 import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.ChatMessage
+import com.cybermate.app.model.CustomSkill
 import com.cybermate.app.model.PlanStepStatus
 import kotlinx.coroutines.launch
 import com.cybermate.app.model.LessonCategory
@@ -108,6 +112,10 @@ fun ChatScreen(
     isSending: Boolean,
     modelName: String = "",
     hasVisionModel: Boolean = false,
+    skills: List<CustomSkill> = emptyList(),
+    todayUsageLabel: String = "",
+    isOverBudget: Boolean = false,
+    onStartNewChat: () -> Unit = {},
     voiceHelper: VoiceAssistantHelper? = null,
     streamingText: String = "",
     streamingReasoning: String = "",
@@ -259,6 +267,7 @@ fun ChatScreen(
             .imePadding()
     ) {
         if (!missingCriticalPermHint.isNullOrBlank()) {
+            val missingAcc = missingCriticalPermHint.contains("无障碍")
             Surface(
                 color = colors.red.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, colors.red.copy(alpha = 0.55f)),
@@ -279,8 +288,51 @@ fun ChatScreen(
                         color = colors.red,
                         modifier = Modifier.weight(1f)
                     )
+                    if (missingAcc) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = colors.red,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(context) }
+                        ) {
+                            Text(
+                                text = "一键开无障碍",
+                                fontSize = 11.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.width(8.dp))
+                        Text("去开启", fontSize = 11.sp, color = colors.red, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        if (todayUsageLabel.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isOverBudget) "⚠️ $todayUsageLabel（已超每日预算，建议精简或开新对话）" else "📊 $todayUsageLabel",
+                    fontSize = 11.sp,
+                    color = if (isOverBudget) colors.amber else colors.textSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isOverBudget && messages.size > 4) {
                     Spacer(Modifier.width(8.dp))
-                    Text("去开启", fontSize = 11.sp, color = colors.red, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "开新对话",
+                        fontSize = 11.sp,
+                        color = colors.cyan,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { onStartNewChat() }
+                    )
                 }
             }
         }
@@ -574,12 +626,34 @@ fun ChatScreen(
 
         val shownError = errorText?.takeIf { it.isNotBlank() } ?: localMediaError
         if (!shownError.isNullOrBlank()) {
-            Text(
-                text = shownError,
-                color = colors.red,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-            )
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = shownError,
+                    color = colors.red,
+                    fontSize = 12.sp
+                )
+                if (!localMediaError.isNullOrBlank() && (localMediaError!!.contains("图片") || localMediaError!!.contains("相机"))) {
+                    val accConnected = PermissionHelper.isAccessibilityEnabled(context) &&
+                        CyberMateAccessibilityService.instance != null
+                    if (accConnected) {
+                        Text(
+                            text = "💡 替代路径：可在相册打开图片停在屏幕上，回来对我说「截屏读字」即可识别。",
+                            color = colors.cyan,
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        Text(
+                            text = "💡 替代路径未开启：点此去开启无障碍服务，即可在相册停留后直接「截屏读字」→",
+                            color = colors.cyan,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { PermissionHelper.openAccessibilitySettings(context) }
+                        )
+                    }
+                }
+            }
         }
 
         // 待发送附件预览条（真实缩略图 + 离线 OCR/视觉说明）
@@ -725,6 +799,39 @@ fun ChatScreen(
                         }
                     )
                 }
+            }
+        }
+
+        val matchedSkill = remember(input, skills, isSending) {
+            if (isSending || input.trim().length < 2) null
+            else SkillRepository.matchSkillsForQuery(skills, input, limit = 1).firstOrNull()
+        }
+        if (matchedSkill != null) {
+            Surface(
+                color = colors.cyan.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 3.dp)
+                    .clickable {
+                        val text = input.trim()
+                        val imgs = pendingImages.toList()
+                        val fls = pendingFiles.toList()
+                        input = ""
+                        pendingImages.clear()
+                        pendingFiles.clear()
+                        showAttachStrip = false
+                        onSend("请优先使用技能「${matchedSkill.name}」(id=${matchedSkill.id}) 处理：$text", imgs, fls)
+                    }
+            ) {
+                Text(
+                    text = "⚡ 命中现成技能「${matchedSkill.name}」· 点此一键调用",
+                    fontSize = 12.sp,
+                    color = colors.cyan,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
 

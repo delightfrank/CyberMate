@@ -29,9 +29,27 @@ class SkillRepository(private val file: File) {
             persistToFile(seeded)
             return seeded
         }
-        return runCatching {
+        val loaded = runCatching {
             json.decodeFromString<List<CustomSkill>>(file.readText())
         }.getOrElse { emptyList() }
+        // 为旧版已安装的默认样本补全触发词，提升主动推荐发现性
+        val defaultKwById = mapOf(
+            "skill_weather_wttr" to "天气,气温,下雨,穿衣,穿搭,温度",
+            "skill_tactful_reply" to "润色,回复,高情商,婉拒,措辞,怎么回,发消息",
+            "skill_image_extract" to "截图,识图,图片,验证码,取件码,二维码,发票,报错"
+        )
+        var changed = false
+        val migrated = loaded.map { skill ->
+            val fallbackKw = defaultKwById[skill.id]
+            if (skill.triggerKeywords.isBlank() && fallbackKw != null) {
+                changed = true
+                skill.copy(triggerKeywords = fallbackKw)
+            } else {
+                skill
+            }
+        }
+        if (changed) persistToFile(migrated)
+        return migrated
     }
 
     private fun seedBuiltInSamples(): List<CustomSkill> {
@@ -43,6 +61,7 @@ class SkillRepository(private val file: File) {
                 description = "通过 wttr.in 查询任意城市的实时天气、气温与风况摘要",
                 type = SkillType.HTTP_TEMPLATE,
                 parametersSchema = "city (城市拼音或英文，如 Beijing / Shanghai)",
+                triggerKeywords = "天气,气温,下雨,穿衣,穿搭,温度",
                 content = "https://wttr.in/{{city}}?format=3&lang=zh",
                 sampleParamsJson = "{\"city\":\"Beijing\"}",
                 expectedKeyword = "Beijing",
@@ -58,9 +77,26 @@ class SkillRepository(private val file: File) {
                 description = "将生硬的消息草稿改写得自然、得体且有分寸",
                 type = SkillType.PROMPT_TOOL,
                 parametersSchema = "draft (原始草稿), tone (期望语气，如 礼貌委婉/轻松幽默)",
+                triggerKeywords = "润色,回复,高情商,婉拒,措辞,怎么回,发消息",
                 content = "请将以下消息草稿按照「{{tone}}」的语气润色，给出 2 个可直接复制发送的精简版本并说明各自适用场合：\n草稿：{{draft}}",
                 sampleParamsJson = "{\"draft\":\"我不去了\",\"tone\":\"礼貌委婉\"}",
                 expectedKeyword = "我不去了",
+                runCount = 0,
+                version = 1,
+                createdAt = now,
+                updatedAt = now,
+                isBuiltInSample = true
+            ),
+            CustomSkill(
+                id = "skill_image_extract",
+                name = "截图与图片信息提取",
+                description = "读取聊天图片或当前屏幕截图，提取取件码、验证码、二维码及关键报错",
+                type = SkillType.WORKFLOW_PLAYBOOK,
+                parametersSchema = "target (chat_image 或 current_screen)",
+                triggerKeywords = "截图,识图,图片,验证码,取件码,二维码,发票,报错",
+                content = "1. 若参数 target 为 chat_image 或对话中有上传图片，优先调用 read_image(image_path=\"latest\") 提取离线 OCR 与二维码；\n2. 若用户提示打开了相册画面或屏幕内容，调用 capture_screen_ocr 获取全屏文字；\n3. 直接提炼出验证码、取件码、链接或报错要点，不臆测未识别出的像素内容。",
+                sampleParamsJson = "{\"target\":\"chat_image\"}",
+                expectedKeyword = "read_image",
                 runCount = 0,
                 version = 1,
                 createdAt = now,
@@ -92,6 +128,7 @@ class SkillRepository(private val file: File) {
         content: String,
         sampleParamsJson: String = "",
         expectedKeyword: String = "",
+        triggerKeywords: String = "",
         existingId: String? = null
     ): CustomSkill {
         val trimmedName = name.trim()
@@ -108,6 +145,7 @@ class SkillRepository(private val file: File) {
                 description = description.trim().ifBlank { prev.description },
                 type = type,
                 parametersSchema = parametersSchema.trim(),
+                triggerKeywords = triggerKeywords.trim().ifBlank { prev.triggerKeywords },
                 content = content.trim(),
                 sampleParamsJson = sampleParamsJson.trim().ifBlank { prev.sampleParamsJson },
                 expectedKeyword = expectedKeyword.trim().ifBlank { prev.expectedKeyword },
@@ -122,6 +160,7 @@ class SkillRepository(private val file: File) {
                 description = description.trim(),
                 type = type,
                 parametersSchema = parametersSchema.trim(),
+                triggerKeywords = triggerKeywords.trim(),
                 content = content.trim(),
                 sampleParamsJson = sampleParamsJson.trim(),
                 expectedKeyword = expectedKeyword.trim(),
@@ -198,8 +237,47 @@ class SkillRepository(private val file: File) {
         }.trimEnd()
     }
 
+    fun matchRelevantSkills(query: String, limit: Int = 2): List<CustomSkill> =
+        matchSkillsForQuery(_skills.value, query, limit)
+
     companion object {
         private val PLACEHOLDER_REGEX = Regex("\\{\\{\\s*([a-zA-Z0-9_\\-]+)\\s*\\}\\}")
+
+        fun matchSkillsForQuery(
+            skills: List<CustomSkill>,
+            query: String,
+            limit: Int = 2
+        ): List<CustomSkill> {
+            val q = query.trim().lowercase()
+            if (q.length < 2 || skills.isEmpty()) return emptyList()
+            val scored = skills.mapNotNull { skill ->
+                var score = 0
+                val kwList = skill.triggerKeywords
+                    .split(',', '，', '/', ' ', ';', '；')
+                    .map { it.trim().lowercase() }
+                    .filter { it.length >= 2 }
+                kwList.forEach { kw ->
+                    if (q.contains(kw)) score += 10
+                }
+                val cleanName = skill.name.trim().lowercase()
+                if (cleanName.length >= 2 && q.contains(cleanName)) score += 15
+                if (score <= 0) {
+                    // 二字中文匹配描述与名称，兜底发现
+                    val nameCjk = Regex("[\\u4e00-\\u9fa5]{2,}").findAll(cleanName + " " + skill.description.lowercase())
+                    nameCjk.forEach { m ->
+                        val seg = m.value
+                        for (i in 0 until seg.length - 1) {
+                            val bi = seg.substring(i, i + 2)
+                            if (bi !in setOf("的实", "实时", "信息", "工具", "处理", "支持") && q.contains(bi)) {
+                                score += 2
+                            }
+                        }
+                    }
+                }
+                if (score >= 4) skill to score else null
+            }
+            return scored.sortedByDescending { it.second }.map { it.first }.take(limit)
+        }
 
         fun renderTemplate(template: String, params: Map<String, String>): String {
             return PLACEHOLDER_REGEX.replace(template) { match ->

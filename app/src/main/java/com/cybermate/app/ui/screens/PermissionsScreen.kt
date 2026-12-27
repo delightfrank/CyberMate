@@ -316,6 +316,29 @@ fun PermissionsScreen(
                                         onUpdateConfig(config.copy(quietEndHour = (config.quietEndHour + 1) % 24))
                                     }) { Text("+1h", fontSize = 11.sp, color = colors.cyan) }
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onUpdateConfig(config.copy(quietStartHour = 23, quietEndHour = 7)) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("常规 23-07", fontSize = 11.sp, color = colors.textPrimary) }
+                                    OutlinedButton(
+                                        onClick = { onUpdateConfig(config.copy(quietStartHour = 1, quietEndHour = 8)) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("晚睡 01-08", fontSize = 11.sp, color = colors.cyan) }
+                                    OutlinedButton(
+                                        onClick = { onUpdateConfig(config.copy(quietStartHour = 2, quietEndHour = 9)) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("熬夜 02-09", fontSize = 11.sp, color = colors.cyan) }
+                                }
+                                PrivacyAuthSwitch(
+                                    title = "熬夜亮屏活跃例外",
+                                    desc = "深夜亮屏使用手机时不静默提醒，锁屏入睡后再进入免打扰",
+                                    checked = config.quietBypassWhenScreenOn,
+                                    onCheckedChange = { onUpdateConfig(config.copy(quietBypassWhenScreenOn = it)) }
+                                )
                             }
                         }
                     }
