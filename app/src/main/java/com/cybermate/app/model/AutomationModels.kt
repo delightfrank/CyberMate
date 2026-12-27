@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class TriggerType(val label: String) {
+    ONE_SHOT_TIME("一次性定时"),
     DAILY_TIME("每日定时"),
     INTERVAL_HOURS("每隔 N 小时"),
     BATTERY_LOW("低电量触发"),
@@ -18,9 +19,12 @@ data class AutomationRule(
     val name: String,
     val description: String = "",
     val triggerType: TriggerType,
-    val triggerValue: String = "", // e.g. "08:30" or "4"
+    val triggerValue: String = "", // e.g. "08:30", "+30m", "2026-12-27 08:30", or "4"
     val actionPrompt: String,
     val enabled: Boolean = true,
+    val maxRuns: Int = 0, // 0 = 不限制次数
+    val stopOnSuccess: Boolean = false,
+    val runCount: Int = 0,
     val lastRunAt: Long? = null,
     val lastResult: String? = null
 )

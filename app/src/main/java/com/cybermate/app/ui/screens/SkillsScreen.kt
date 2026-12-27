@@ -48,9 +48,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cybermate.app.model.AgentPlan
 import com.cybermate.app.model.CustomSkill
 import com.cybermate.app.model.EvolutionLesson
 import com.cybermate.app.model.LessonCategory
+import com.cybermate.app.model.PlanStepStatus
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.ui.theme.AppTheme
 
@@ -58,11 +60,13 @@ import com.cybermate.app.ui.theme.AppTheme
 fun SkillsScreen(
     skills: List<CustomSkill>,
     lessons: List<EvolutionLesson>,
+    plans: List<AgentPlan> = emptyList(),
     onCreateSkill: (name: String, desc: String, type: SkillType, schema: String, content: String) -> Unit,
     onDeleteSkill: (String) -> Unit,
     onRunSkillInChat: (prompt: String) -> Unit,
     onAddLesson: (LessonCategory, String) -> Unit,
-    onDeleteLesson: (String) -> Unit
+    onDeleteLesson: (String) -> Unit,
+    onDeletePlan: (String) -> Unit = {}
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     var showCreateSkillDialog by remember { mutableStateOf(false) }
@@ -85,12 +89,17 @@ fun SkillsScreen(
             Tab(
                 selected = subTab == 0,
                 onClick = { subTab = 0 },
-                text = { Text("技能工坊 (${skills.size})", fontSize = 13.sp) }
+                text = { Text("技能 (${skills.size})", fontSize = 12.sp) }
             )
             Tab(
                 selected = subTab == 1,
                 onClick = { subTab = 1 },
-                text = { Text("进化经验库 (${lessons.size})", fontSize = 13.sp) }
+                text = { Text("经验库 (${lessons.size})", fontSize = 12.sp) }
+            )
+            Tab(
+                selected = subTab == 2,
+                onClick = { subTab = 2 },
+                text = { Text("计划 (${plans.size})", fontSize = 12.sp) }
             )
         }
 
@@ -256,7 +265,7 @@ fun SkillsScreen(
                 }
                 item { Spacer(Modifier.height(12.dp)) }
             }
-        } else {
+        } else if (subTab == 1) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -350,6 +359,110 @@ fun SkillsScreen(
                             }
                             IconButton(onClick = { onDeleteLesson(lesson.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除经验", tint = colors.red)
+                            }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(12.dp)) }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "持久化多步任务计划（断点续做）",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "复杂目标会拆解为可持久化步骤清单并附带每步客观证据回执；即使中断也能从断点继续推进。",
+                                fontSize = 12.sp,
+                                color = colors.textSecondary,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+
+                if (plans.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("暂无任务计划。下达复杂多步任务时搭子会自动拆解建单。", color = colors.textSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                items(plans, key = { it.id }) { plan ->
+                    val doneCount = plan.steps.count { it.status == PlanStepStatus.DONE }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(plan.goal, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = colors.textPrimary)
+                                    Text(
+                                        text = "${if (plan.status == "COMPLETED") "✅ 已完成" else "⏳ 进行中"} · $doneCount/${plan.steps.size} 步",
+                                        fontSize = 11.sp,
+                                        color = if (plan.status == "COMPLETED") colors.green else colors.cyan
+                                    )
+                                }
+                                IconButton(onClick = { onDeletePlan(plan.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除计划", tint = colors.red)
+                                }
+                            }
+                            plan.steps.forEach { step ->
+                                val badgeColor = when (step.status) {
+                                    PlanStepStatus.DONE -> colors.green
+                                    PlanStepStatus.FAILED -> colors.red
+                                    PlanStepStatus.IN_PROGRESS -> colors.cyan
+                                    else -> colors.textSecondary
+                                }
+                                Column {
+                                    Text(
+                                        text = "${step.index}. [${step.status.label}] ${step.title}",
+                                        fontSize = 12.sp,
+                                        color = badgeColor
+                                    )
+                                    if (step.evidence.isNotBlank()) {
+                                        Text(
+                                            text = "   回执：${step.evidence}",
+                                            fontSize = 11.sp,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                            if (plan.status != "COMPLETED") {
+                                Button(
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.cyan, contentColor = colors.onAccent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    onClick = {
+                                        onRunSkillInChat("请继续推进任务计划「${plan.goal}」(plan_id=${plan.id}) 未完成的步骤，并在完成后更新 update_plan_step 给出客观回执。")
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("从断点继续推进", fontSize = 12.sp)
+                                }
                             }
                         }
                     }

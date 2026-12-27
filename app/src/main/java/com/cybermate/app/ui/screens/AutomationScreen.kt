@@ -61,7 +61,7 @@ fun AutomationScreen(
     onToggle: (String, Boolean) -> Unit,
     onRunNow: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onCreateRule: (String, TriggerType, String, String) -> Unit,
+    onCreateRule: (String, TriggerType, String, String, Int, Boolean) -> Unit,
     onClearNotifications: () -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
@@ -119,6 +119,13 @@ fun AutomationScreen(
                                         Text(nextHint, fontSize = 11.sp, color = colors.green)
                                     }
                                 }
+                                val metaParts = buildList {
+                                    add("已运行 ${rule.runCount} 次")
+                                    if (rule.maxRuns > 0) add("上限 ${rule.maxRuns} 次")
+                                    if (rule.stopOnSuccess) add("成功即停")
+                                    if (rule.triggerType == TriggerType.ONE_SHOT_TIME) add("执行一次自动关")
+                                }.joinToString(" · ")
+                                Text(metaParts, fontSize = 11.sp, color = colors.textSecondary)
                             }
                             Switch(
                                 checked = rule.enabled,
@@ -259,6 +266,8 @@ fun AutomationScreen(
         var triggerValue by remember { mutableStateOf("08:30") }
         var prompt by remember { mutableStateOf("") }
         var selectedType by remember { mutableStateOf(TriggerType.DAILY_TIME) }
+        var maxRunsInput by remember { mutableStateOf("0") }
+        var stopOnSuccess by remember { mutableStateOf(false) }
 
         AlertDialog(
             containerColor = colors.surface,
@@ -272,6 +281,7 @@ fun AutomationScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         listOf(
+                            TriggerType.ONE_SHOT_TIME,
                             TriggerType.DAILY_TIME,
                             TriggerType.INTERVAL_HOURS,
                             TriggerType.NOTIFICATION_RECEIVED,
@@ -279,8 +289,13 @@ fun AutomationScreen(
                         ).forEach { t ->
                             TextButton(onClick = {
                                 selectedType = t
-                                if (t == TriggerType.NOTIFICATION_RECEIVED && triggerValue == "08:30") {
+                                if (t == TriggerType.ONE_SHOT_TIME) {
+                                    triggerValue = "+30m"
+                                    stopOnSuccess = true
+                                } else if (t == TriggerType.NOTIFICATION_RECEIVED && (triggerValue == "08:30" || triggerValue == "+30m")) {
                                     triggerValue = "取件码"
+                                } else if (t == TriggerType.DAILY_TIME && triggerValue == "+30m") {
+                                    triggerValue = "08:30"
                                 }
                             }) {
                                 Text(
@@ -291,7 +306,8 @@ fun AutomationScreen(
                             }
                         }
                     }
-                    if (selectedType == TriggerType.DAILY_TIME ||
+                    if (selectedType == TriggerType.ONE_SHOT_TIME ||
+                        selectedType == TriggerType.DAILY_TIME ||
                         selectedType == TriggerType.INTERVAL_HOURS ||
                         selectedType == TriggerType.NOTIFICATION_RECEIVED
                     ) {
@@ -301,6 +317,7 @@ fun AutomationScreen(
                             label = {
                                 Text(
                                     when (selectedType) {
+                                        TriggerType.ONE_SHOT_TIME -> "时间 (如 +30m、+2h 或 08:30)"
                                         TriggerType.DAILY_TIME -> "时间 (如 08:30)"
                                         TriggerType.INTERVAL_HOURS -> "间隔小时数 (如 4)"
                                         else -> "通知关键词 (如 取件码/消费)"
@@ -315,6 +332,22 @@ fun AutomationScreen(
                         label = { Text("执行指令 (Prompt)") },
                         minLines = 2
                     )
+                    if (selectedType != TriggerType.ONE_SHOT_TIME) {
+                        OutlinedTextField(
+                            value = maxRunsInput,
+                            onValueChange = { maxRunsInput = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("最大执行次数（0 = 不限）") },
+                            singleLine = true
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("成功执行一次后自动停用", fontSize = 12.sp, color = colors.textPrimary)
+                            Switch(checked = stopOnSuccess, onCheckedChange = { stopOnSuccess = it })
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -322,7 +355,8 @@ fun AutomationScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     onClick = {
                         if (name.isNotBlank() && prompt.isNotBlank()) {
-                            onCreateRule(name.trim(), selectedType, triggerValue.trim(), prompt.trim())
+                            val maxRuns = if (selectedType == TriggerType.ONE_SHOT_TIME) 1 else (maxRunsInput.toIntOrNull() ?: 0)
+                            onCreateRule(name.trim(), selectedType, triggerValue.trim(), prompt.trim(), maxRuns, stopOnSuccess)
                             showDialog = false
                         }
                     }

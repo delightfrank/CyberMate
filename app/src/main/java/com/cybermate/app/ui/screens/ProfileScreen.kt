@@ -42,6 +42,9 @@ import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
 import com.cybermate.app.model.UserProfile
 import com.cybermate.app.ui.theme.AppTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ProfileScreen(
@@ -54,6 +57,7 @@ fun ProfileScreen(
     val colors = AppTheme.colors
     var editingProfile by remember(profile) { mutableStateOf(false) }
     var showAddMemory by remember { mutableStateOf(false) }
+    val sdf = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
 
     LazyColumn(
         modifier = Modifier
@@ -147,12 +151,57 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("[${mem.category.label}]", fontSize = 11.sp, color = colors.cyan)
+                            Text(
+                                text = "[${mem.category.label}] · ${sdf.format(Date(mem.createdAt))}",
+                                fontSize = 11.sp,
+                                color = colors.cyan
+                            )
                             Spacer(Modifier.height(3.dp))
                             Text(mem.content, fontSize = 14.sp, color = colors.textPrimary)
+                            if (mem.reason.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text("依据：${mem.reason}", fontSize = 11.sp, color = colors.textSecondary)
+                            }
                         }
                         IconButton(onClick = { onDeleteMemory(mem.id) }) {
                             Icon(Icons.Default.Delete, contentDescription = "删除记忆", tint = colors.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (profile.auditTrail.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "画像变更审计记录 (${profile.auditTrail.size})",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+            }
+            items(profile.auditTrail.take(15)) { entry ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, colors.border),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "${entry.field} · ${sdf.format(Date(entry.timestamp))}",
+                            fontSize = 11.sp,
+                            color = colors.cyan
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "「${entry.oldValue}」→「${entry.newValue}」",
+                            fontSize = 12.sp,
+                            color = colors.textPrimary
+                        )
+                        if (entry.reason.isNotBlank()) {
+                            Text("原因：${entry.reason}", fontSize = 11.sp, color = colors.textSecondary)
                         }
                     }
                 }

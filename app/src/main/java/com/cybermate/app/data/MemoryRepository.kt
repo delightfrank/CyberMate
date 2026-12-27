@@ -3,6 +3,7 @@ package com.cybermate.app.data
 import android.content.Context
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.MemoryItem
+import com.cybermate.app.model.ProfileAuditEntry
 import com.cybermate.app.model.UserProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,12 +11,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
-class MemoryRepository(private val context: Context) {
+class MemoryRepository(private val dir: File) {
+    constructor(context: Context) : this(context.filesDir)
+
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
-    private val memoryFile: File get() = File(context.filesDir, "memory.json")
-    private val profileFile: File get() = File(context.filesDir, "user_profile.json")
+    private val memoryFile: File get() = File(dir, "memory.json")
+    private val profileFile: File get() = File(dir, "user_profile.json")
 
     private val _memories = MutableStateFlow(loadMemories())
     val memories: StateFlow<List<MemoryItem>> = _memories.asStateFlow()
@@ -38,18 +44,30 @@ class MemoryRepository(private val context: Context) {
     }
 
     private fun persistMemories(list: List<MemoryItem>) {
-        runCatching { memoryFile.writeText(json.encodeToString(list)) }
+        runCatching {
+            dir.mkdirs()
+            memoryFile.writeText(json.encodeToString(list))
+        }
     }
 
     private fun persistProfile(profile: UserProfile) {
-        runCatching { profileFile.writeText(json.encodeToString(profile)) }
+        runCatching {
+            dir.mkdirs()
+            profileFile.writeText(json.encodeToString(profile))
+        }
     }
 
-    fun addMemory(content: String, category: MemoryCategory = MemoryCategory.FACT): MemoryItem {
+    @Synchronized
+    fun addMemory(
+        content: String,
+        category: MemoryCategory = MemoryCategory.FACT,
+        reason: String = ""
+    ): MemoryItem {
         val item = MemoryItem(
-            id = UUID.randomUUID().toString(),
+            id = "mem_${UUID.randomUUID().toString().take(8)}",
             category = category,
-            content = content.trim()
+            content = content.trim(),
+            reason = reason.trim()
         )
         val updated = listOf(item) + _memories.value
         _memories.value = updated
@@ -57,12 +75,33 @@ class MemoryRepository(private val context: Context) {
         return item
     }
 
+    @Synchronized
     fun deleteMemory(id: String) {
         val updated = _memories.value.filterNot { it.id == id }
         _memories.value = updated
         persistMemories(updated)
     }
 
+    @Synchronized
+    fun deleteMemoryByIdOrKeyword(query: String): List<MemoryItem> {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        val current = _memories.value
+        val byId = current.filter { it.id.equals(q, ignoreCase = true) }
+        val toRemove = if (byId.isNotEmpty()) {
+            byId
+        } else {
+            current.filter { it.content.contains(q, ignoreCase = true) }
+        }
+        if (toRemove.isEmpty()) return emptyList()
+        val removeIds = toRemove.map { it.id }.toSet()
+        val remaining = current.filterNot { it.id in removeIds }
+        _memories.value = remaining
+        persistMemories(remaining)
+        return toRemove
+    }
+
+    @Synchronized
     fun updateProfile(transform: (UserProfile) -> UserProfile): UserProfile {
         val updated = transform(_profile.value).copy(updatedAt = System.currentTimeMillis())
         _profile.value = updated
@@ -70,6 +109,36 @@ class MemoryRepository(private val context: Context) {
         return updated
     }
 
+    @Synchronized
+    fun updateProfileField(field: String, value: String, reason: String = ""): UserProfile {
+        val cleanField = field.trim()
+        val cleanValue = value.trim()
+        val current = _profile.value
+        val oldVal = readProfileFieldValue(current, cleanField)
+        val next = writeProfileFieldValue(current, cleanField, cleanValue) ?: return current
+        val entry = ProfileAuditEntry(
+            field = cleanField,
+            oldValue = oldVal,
+            newValue = cleanValue,
+            reason = reason.trim().ifBlank { "对话中识别更新" }
+        )
+        val trail = (listOf(entry) + current.auditTrail).take(30)
+        val updated = next.copy(
+            updatedAt = System.currentTimeMillis(),
+            auditTrail = trail
+        )
+        _profile.value = updated
+        persistProfile(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun clearProfileField(field: String, reason: String = "用户要求清除"): UserProfile {
+        val defaultVal = defaultFieldValue(field.trim())
+        return updateProfileField(field, defaultVal, reason)
+    }
+
+    @Synchronized
     fun clearAll() {
         _memories.value = emptyList()
         _profile.value = UserProfile()
@@ -77,8 +146,72 @@ class MemoryRepository(private val context: Context) {
         if (profileFile.exists()) profileFile.delete()
     }
 
+    fun formatAuditSnapshot(): String {
+        val p = _profile.value
+        val mems = _memories.value
+        val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+        return buildString {
+            appendLine("【完整用户画像清单】")
+            appendLine("- nickname (称呼): ${p.nickname}")
+            appendLine("- sleepHabit (作息规律): ${p.sleepHabit}")
+            appendLine("- interests (兴趣爱好): ${p.interests}")
+            appendLine("- preferences (偏好习惯): ${p.preferences}")
+            appendLine("- frequentPlaces (常驻环境): ${p.frequentPlaces}")
+            appendLine("- communicationStyle (沟通风格): ${p.communicationStyle}")
+            appendLine("- recentFocus (近期关注): ${p.recentFocus}")
+            appendLine("- 最后更新: ${sdf.format(Date(p.updatedAt))}")
+
+            if (p.auditTrail.isNotEmpty()) {
+                appendLine("\n【画像变更审计日志 (${p.auditTrail.size})】")
+                p.auditTrail.take(10).forEach { e ->
+                    val reasonPart = if (e.reason.isNotBlank()) " | 原因: ${e.reason}" else ""
+                    appendLine("- [${sdf.format(Date(e.timestamp))}] ${e.field}: 「${e.oldValue}」→「${e.newValue}」$reasonPart")
+                }
+            }
+
+            appendLine("\n【长期记忆清单 (${mems.size}条)】")
+            if (mems.isEmpty()) {
+                appendLine("（暂无记忆条目）")
+            } else {
+                mems.forEach { m ->
+                    val reasonPart = if (m.reason.isNotBlank()) " | 依据: ${m.reason}" else ""
+                    appendLine("- id=${m.id} | ${sdf.format(Date(m.createdAt))} | [${m.category.label}] ${m.content}$reasonPart")
+                }
+            }
+        }.trim()
+    }
+
     fun buildContextBlock(): String {
         return formatContextBlock(_profile.value, _memories.value)
+    }
+
+    private fun readProfileFieldValue(p: UserProfile, field: String): String = when (field) {
+        "nickname" -> p.nickname
+        "sleepHabit" -> p.sleepHabit
+        "interests" -> p.interests
+        "preferences" -> p.preferences
+        "frequentPlaces" -> p.frequentPlaces
+        "communicationStyle" -> p.communicationStyle
+        "recentFocus" -> p.recentFocus
+        else -> ""
+    }
+
+    private fun writeProfileFieldValue(p: UserProfile, field: String, value: String): UserProfile? = when (field) {
+        "nickname" -> p.copy(nickname = value)
+        "sleepHabit" -> p.copy(sleepHabit = value)
+        "interests" -> p.copy(interests = value)
+        "preferences" -> p.copy(preferences = value)
+        "frequentPlaces" -> p.copy(frequentPlaces = value)
+        "communicationStyle" -> p.copy(communicationStyle = value)
+        "recentFocus" -> p.copy(recentFocus = value)
+        else -> null
+    }
+
+    private fun defaultFieldValue(field: String): String = when (field) {
+        "nickname" -> "博士"
+        "communicationStyle" -> "自然直接"
+        "recentFocus" -> "暂无"
+        else -> "待观察"
     }
 
     companion object {

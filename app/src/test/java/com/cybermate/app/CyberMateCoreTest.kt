@@ -1,6 +1,7 @@
 package com.cybermate.app
 
 import com.cybermate.app.accessibility.ActionSafetyGuard
+import com.cybermate.app.accessibility.RiskLevel
 import com.cybermate.app.accessibility.ScreenNodeInfo
 import com.cybermate.app.agent.AgentEngine
 import com.cybermate.app.agent.HtmlTextExtractor
@@ -8,11 +9,15 @@ import com.cybermate.app.agent.OpenAiClient
 import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.data.AppAliasMatcher
 import com.cybermate.app.data.AttachmentHelper
+import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
 import com.cybermate.app.data.PetRepository
+import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SkillRepository
+import com.cybermate.app.data.UsageRepository
+import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.EvolutionLesson
 import com.cybermate.app.model.LessonCategory
@@ -27,6 +32,7 @@ import com.cybermate.app.model.OpenAiStreamChoiceDto
 import com.cybermate.app.model.OpenAiStreamChunkDto
 import com.cybermate.app.model.OpenAiToolCallDeltaDto
 import com.cybermate.app.model.PetMood
+import com.cybermate.app.model.PlanStepStatus
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.ThemeSkin
 import com.cybermate.app.model.TriggerType
@@ -475,5 +481,131 @@ class CyberMateCoreTest {
         assertTrue(AttachmentHelper.isLikelyTextOnlyModel("qwen-plus"))
         assertFalse(AttachmentHelper.isLikelyTextOnlyModel("gpt-4o-mini"))
         assertFalse(AttachmentHelper.isLikelyTextOnlyModel("qwen-vl-max"))
+    }
+
+    @Test
+    fun automation_oneShotAndTerminationConditions() {
+        val tempDir = File.createTempFile("auto_repo_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = AutomationRepository(tempDir)
+        val oneShot = AutomationRule(
+            id = "r_one",
+            name = "半小时后喝水",
+            triggerType = TriggerType.ONE_SHOT_TIME,
+            triggerValue = "+30m",
+            actionPrompt = "提醒喝水",
+            enabled = true
+        )
+        repo.addRule(oneShot)
+        val disabled1 = repo.recordExecution("r_one", "半小时后喝水", true, "已提醒")
+        assertTrue(disabled1)
+        assertFalse(repo.getRule("r_one")!!.enabled)
+        assertEquals(1, repo.getRule("r_one")!!.runCount)
+        assertTrue(repo.queryLogs("半小时", 5).first().summary.contains("自动停用"))
+
+        val maxRunRule = AutomationRule(
+            id = "r_max",
+            name = "限次规则",
+            triggerType = TriggerType.DAILY_TIME,
+            triggerValue = "09:00",
+            actionPrompt = "测试",
+            enabled = true,
+            maxRuns = 2
+        )
+        repo.addRule(maxRunRule)
+        assertFalse(repo.recordExecution("r_max", "限次规则", true, "第1次"))
+        assertTrue(repo.getRule("r_max")!!.enabled)
+        assertTrue(repo.recordExecution("r_max", "限次规则", true, "第2次"))
+        assertFalse(repo.getRule("r_max")!!.enabled)
+
+        val baseNow = 1_798_272_000_000L
+        val thirtyMinTrigger = AutomationScheduler.computeOneShotTriggerMillis("+30m", baseNow)
+        assertEquals(baseNow + 30 * 60_000L, thirtyMinTrigger)
+    }
+
+    @Test
+    fun memoryRepository_auditTrailAndDeletion() {
+        val tempDir = File.createTempFile("mem_audit_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = MemoryRepository(tempDir)
+        val m1 = repo.addMemory("喝美式不加糖", MemoryCategory.PREFERENCE, reason = "用户在对话中提到")
+        repo.addMemory("每周三踢球", MemoryCategory.EVENT, reason = "日程规划")
+        repo.updateProfileField("sleepHabit", "23:30前休息", reason = "作息沟通")
+
+        val audit = repo.formatAuditSnapshot()
+        assertTrue(audit.contains("作息沟通"))
+        assertTrue(audit.contains("用户在对话中提到"))
+        assertTrue(audit.contains(m1.id))
+
+        val removed = repo.deleteMemoryByIdOrKeyword("美式")
+        assertEquals(1, removed.size)
+        assertEquals(1, repo.memories.value.size)
+
+        repo.clearProfileField("sleepHabit", reason = "博士要求清除")
+        assertEquals("待观察", repo.profile.value.sleepHabit)
+        assertEquals(2, repo.profile.value.auditTrail.size)
+    }
+
+    @Test
+    fun planRepository_coldStartCreateUpdateAndPromptBlock() {
+        val tempDir = File.createTempFile("plan_repo_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val file = File(tempDir, "agent_plans.json").apply { deleteOnExit() }
+        val repo = PlanRepository(file)
+        val plan = repo.createPlan("查天气并安排提醒", listOf("查北京天气", "设明早提醒"))
+        assertEquals("ACTIVE", plan.status)
+        assertTrue(repo.buildActivePlanPromptBlock().contains("查北京天气"))
+
+        val updated1 = repo.updateStep(plan.id, 1, PlanStepStatus.DONE, "晴 5°C")
+        assertEquals("ACTIVE", updated1?.status)
+        val updated2 = repo.updateStep(plan.id, 2, PlanStepStatus.DONE, "已建明早08:00定时")
+        assertEquals("COMPLETED", updated2?.status)
+
+        val reloaded = PlanRepository(file)
+        assertEquals(1, reloaded.plans.value.size)
+        assertEquals("COMPLETED", reloaded.plans.value.first().status)
+    }
+
+    @Test
+    fun usageRepository_tracksTokensAndEstimatesCost() {
+        val tempDir = File.createTempFile("usage_repo_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val file = File(tempDir, "usage_stats.json").apply { deleteOnExit() }
+        val repo = UsageRepository(file)
+        val s1 = repo.recordUsage(1000, 500, dateKey = "2026-12-27")
+        assertEquals(1, s1.todayRequests)
+        assertEquals(1500L, s1.todayTotalTokens)
+
+        val s2 = repo.recordUsage(500, 250, dateKey = "2026-12-28")
+        assertEquals(1, s2.todayRequests)
+        assertEquals(750L, s2.todayTotalTokens)
+        assertEquals(2, s2.totalRequests)
+        assertEquals(2250L, s2.totalTokens)
+        assertTrue(UsageRepository.estimateCostCny("deepseek-chat", 1_000_000, 1_000_000) > 9.0)
+    }
+
+    @Test
+    fun actionSafetyGuard_classifiesThreeRiskLevels() {
+        assertEquals(RiskLevel.SAFE, ActionSafetyGuard.classifyActionRisk("搜索", "com.android.settings").first)
+        assertEquals(
+            RiskLevel.REQUIRE_CONFIRMATION,
+            ActionSafetyGuard.classifyActionRisk("立即支付", "com.taobao.taobao").first
+        )
+        assertEquals(
+            RiskLevel.HARD_BLOCK,
+            ActionSafetyGuard.classifyActionRisk("转账", "com.eg.android.AlipayGphone").first
+        )
     }
 }
