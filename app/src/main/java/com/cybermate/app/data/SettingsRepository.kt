@@ -40,6 +40,9 @@ class SettingsRepository(private val context: Context) {
         val QUIET_START_HOUR = intPreferencesKey("quiet_start_hour")
         val QUIET_END_HOUR = intPreferencesKey("quiet_end_hour")
         val TRUSTED_ACTION_KEYS = stringPreferencesKey("trusted_action_keys")
+        val VISION_BASE_URL = stringPreferencesKey("vision_base_url")
+        val VISION_API_KEY = stringPreferencesKey("vision_api_key")
+        val VISION_MODEL_NAME = stringPreferencesKey("vision_model_name")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -73,7 +76,10 @@ class SettingsRepository(private val context: Context) {
             quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: true,
             quietStartHour = (prefs[Keys.QUIET_START_HOUR] ?: 23).coerceIn(0, 23),
             quietEndHour = (prefs[Keys.QUIET_END_HOUR] ?: 7).coerceIn(0, 23),
-            trustedActionKeys = trustedKeys
+            trustedActionKeys = trustedKeys,
+            visionBaseUrl = prefs[Keys.VISION_BASE_URL] ?: "",
+            visionApiKey = SecretVault.decrypt(prefs[Keys.VISION_API_KEY] ?: ""),
+            visionModelName = prefs[Keys.VISION_MODEL_NAME] ?: ""
         )
     }
 
@@ -101,6 +107,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.QUIET_START_HOUR] = config.quietStartHour.coerceIn(0, 23)
             prefs[Keys.QUIET_END_HOUR] = config.quietEndHour.coerceIn(0, 23)
             prefs[Keys.TRUSTED_ACTION_KEYS] = config.trustedActionKeys.joinToString("\n")
+            prefs[Keys.VISION_BASE_URL] = config.visionBaseUrl.trim().trimEnd('/')
+            prefs[Keys.VISION_API_KEY] = SecretVault.encrypt(config.visionApiKey.trim())
+            prefs[Keys.VISION_MODEL_NAME] = config.visionModelName.trim()
         }
     }
 

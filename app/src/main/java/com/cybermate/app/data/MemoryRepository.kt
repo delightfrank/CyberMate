@@ -62,24 +62,56 @@ class MemoryRepository(private val dir: File) {
         content: String,
         category: MemoryCategory = MemoryCategory.FACT,
         reason: String = "",
-        expiresAt: Long? = null
+        expiresAt: Long? = null,
+        relatedRuleId: String? = null
     ): MemoryItem {
-        val resolvedExpiry = expiresAt ?: if (category == MemoryCategory.EVENT) {
-            inferEventExpiryMillis(content)
-        } else {
-            null
-        }
+        val resolvedExpiry = expiresAt ?: inferEventExpiryMillis(content)
         val item = MemoryItem(
             id = "mem_${UUID.randomUUID().toString().take(8)}",
             category = category,
             content = content.trim(),
             reason = reason.trim(),
-            expiresAt = resolvedExpiry
+            expiresAt = resolvedExpiry,
+            relatedRuleId = relatedRuleId?.takeIf { it.isNotBlank() }
         )
         val updated = listOf(item) + _memories.value
         _memories.value = updated
         persistMemories(updated)
         return item
+    }
+
+    @Synchronized
+    fun expireMemoriesForRule(
+        ruleId: String,
+        ruleName: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        val cleanName = ruleName.trim()
+        val alarmKeywords = listOf("叫醒", "闹钟", "起床", "提醒", "定时")
+        val ruleIsAlarmLike = alarmKeywords.any { cleanName.contains(it) }
+        var expiredCount = 0
+        val updated = _memories.value.map { item ->
+            if (item.isExpired(nowMillis)) {
+                item
+            } else {
+                val idMatch = ruleId.isNotBlank() && item.relatedRuleId == ruleId
+                val nameMatch = cleanName.length >= 2 && item.content.contains(cleanName, ignoreCase = true)
+                val semanticAlarmMatch = ruleIsAlarmLike &&
+                    item.content.contains("已设") &&
+                    alarmKeywords.any { item.content.contains(it) }
+                if (idMatch || nameMatch || semanticAlarmMatch) {
+                    expiredCount += 1
+                    item.copy(expiresAt = nowMillis - 1000L)
+                } else {
+                    item
+                }
+            }
+        }
+        if (expiredCount > 0) {
+            _memories.value = updated
+            persistMemories(updated)
+        }
+        return expiredCount
     }
 
     @Synchronized
@@ -269,7 +301,7 @@ class MemoryRepository(private val dir: File) {
             nowMillis: Long = System.currentTimeMillis()
         ): Long? {
             val clean = content.trim()
-            val fullRegex = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})")
+            val fullRegex = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})\\s+(\\d{1,2}):(\\d{2})")
             fullRegex.find(clean)?.let { m ->
                 val cal = java.util.Calendar.getInstance().apply {
                     timeInMillis = nowMillis
@@ -283,7 +315,7 @@ class MemoryRepository(private val dir: File) {
                 }
                 return cal.timeInMillis
             }
-            val mdRegex = Regex("(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})")
+            val mdRegex = Regex("(\\d{1,2})[-/月](\\d{1,2})日?\\s+(\\d{1,2}):(\\d{2})")
             mdRegex.find(clean)?.let { m ->
                 val cal = java.util.Calendar.getInstance().apply {
                     timeInMillis = nowMillis

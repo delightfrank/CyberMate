@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -62,7 +63,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -84,9 +89,12 @@ import com.cybermate.app.model.PlanStepStatus
 import kotlinx.coroutines.launch
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.PetState
+import com.cybermate.app.ui.components.ComposerIcons
 import com.cybermate.app.ui.components.CyberPetAvatar
 import com.cybermate.app.ui.components.MarkdownText
 import com.cybermate.app.ui.theme.AppTheme
+import coil.compose.AsyncImage
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -98,6 +106,7 @@ fun ChatScreen(
     messages: List<ChatMessage>,
     isSending: Boolean,
     modelName: String = "",
+    hasVisionModel: Boolean = false,
     voiceHelper: VoiceAssistantHelper? = null,
     streamingText: String = "",
     streamingReasoning: String = "",
@@ -572,152 +581,200 @@ fun ChatScreen(
             )
         }
 
-        // 待发送附件预览条 + 视觉模型友好提醒
+        // 待发送附件预览条（真实缩略图 + 离线 OCR/视觉说明）
         if (pendingImages.isNotEmpty() || pendingFiles.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     pendingImages.forEachIndexed { idx, img ->
-                        Surface(
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.cyan),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        Box(modifier = Modifier.size(64.dp)) {
+                            Surface(
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.border),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxSize()
                             ) {
-                                Text("🖼️ ${img.name.take(16)}", fontSize = 11.sp, color = colors.textPrimary)
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "×",
-                                    fontSize = 13.sp,
-                                    color = colors.red,
-                                    modifier = Modifier.clickable { pendingImages.removeAt(idx) }
+                                AsyncImage(
+                                    model = File(img.localPath),
+                                    contentDescription = img.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.68f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .clickable { pendingImages.removeAt(idx) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = ComposerIcons.CloseSmall,
+                                        contentDescription = "移除图片",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                         }
                     }
                     pendingFiles.forEachIndexed { idx, f ->
                         Surface(
                             color = colors.surface,
-                            border = BorderStroke(1.dp, colors.purple),
-                            shape = RoundedCornerShape(10.dp)
+                            border = BorderStroke(1.dp, colors.border),
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
-                                Text("📄 ${f.name.take(16)}", fontSize = 11.sp, color = colors.textPrimary)
+                                Icon(
+                                    imageVector = ComposerIcons.Document,
+                                    contentDescription = null,
+                                    tint = colors.cyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "×",
-                                    fontSize = 13.sp,
-                                    color = colors.red,
-                                    modifier = Modifier.clickable { pendingFiles.removeAt(idx) }
+                                Text(f.name.take(18), fontSize = 12.sp, color = colors.textPrimary)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = ComposerIcons.CloseSmall,
+                                    contentDescription = "移除文件",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { pendingFiles.removeAt(idx) }
                                 )
                             }
                         }
                     }
                 }
-                if (pendingImages.isNotEmpty() && AttachmentHelper.isLikelyTextOnlyModel(modelName)) {
+                if (pendingImages.isNotEmpty() && AttachmentHelper.isLikelyTextOnlyModel(modelName) && !hasVisionModel) {
                     Text(
-                        text = "提示：当前模型（$modelName）可能不支持识图，建议在设置中切换为多模态模型（如 GPT-4o / Qwen-VL / Gemini）。",
+                        text = "已启用本地离线 OCR 与二维码识别（支持当前模型 $modelName）；如需纯画面理解可在「设置」选填视觉模型。",
                         fontSize = 11.sp,
-                        color = colors.amber
+                        color = colors.textSecondary
                     )
                 }
             }
         }
 
-        // 多模态附件选择条（按需展开，零后台功耗）
+        // 多模态附件卡片面板（统一矢量线框风，零后台功耗）
         AnimatedVisibility(visible = showAttachStrip) {
-            Row(
+            Surface(
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
             ) {
-                AssistChip(
-                    onClick = {
-                        val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                            PackageManager.PERMISSION_GRANTED
-                        if (hasCam) {
-                            runCatching {
-                                val (_, uri) = AttachmentHelper.createTempCameraFileAndUri(context)
-                                pendingCameraUri = uri
-                                cameraLauncher.launch(uri)
-                            }.onFailure { localMediaError = "无法启动相机：${it.message}" }
-                        } else {
-                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AttachActionTile(
+                        icon = ComposerIcons.Camera,
+                        label = "拍照识图",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (hasCam) {
+                                runCatching {
+                                    val (_, uri) = AttachmentHelper.createTempCameraFileAndUri(context)
+                                    pendingCameraUri = uri
+                                    cameraLauncher.launch(uri)
+                                }.onFailure { localMediaError = "无法启动相机：${it.message}" }
+                            } else {
+                                cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                            }
                         }
-                    },
-                    label = { Text("📷 拍照识图", fontSize = 12.sp, color = colors.textPrimary) }
-                )
-                AssistChip(
-                    onClick = {
-                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    label = { Text("🖼️ 相册图片", fontSize = 12.sp, color = colors.textPrimary) }
-                )
-                AssistChip(
-                    onClick = {
-                        docLauncher.launch(arrayOf("text/*", "application/json", "application/xml"))
-                    },
-                    label = { Text("📄 文本文件", fontSize = 12.sp, color = colors.textPrimary) }
-                )
+                    )
+                    AttachActionTile(
+                        icon = ComposerIcons.Photo,
+                        label = "相册图片",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    )
+                    AttachActionTile(
+                        icon = ComposerIcons.Document,
+                        label = "文本文件",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            docLauncher.launch(arrayOf("text/*", "application/json", "application/xml"))
+                        }
+                    )
+                }
             }
         }
 
-        // ChatGPT 风格底部悬浮胶囊输入栏
+        // 统一简约胶囊输入栏
+        val plusRotation by animateFloatAsState(
+            targetValue = if (showAttachStrip) 45f else 0f,
+            label = "plusRotate"
+        )
         Surface(
             color = colors.surfaceElevated,
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(26.dp),
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = colors.surface,
+                    color = if (showAttachStrip) colors.accent.copy(alpha = 0.14f) else colors.surface,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .clickable { showAttachStrip = !showAttachStrip }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = ComposerIcons.Plus,
                             contentDescription = "添加附件",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (showAttachStrip) colors.accent else colors.textPrimary,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .rotate(plusRotation)
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 7.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (input.isEmpty()) {
                         Text(
-                            text = if (isListening) "正在聆听说话…" else "给 ${petState.name} 发消息、拍照或传文件…",
+                            text = if (isListening) "正在聆听说话…" else "给 ${petState.name} 发消息…",
                             color = if (isListening) colors.cyan else colors.textSecondary,
                             fontSize = 15.sp
                         )
@@ -732,12 +789,12 @@ fun ChatScreen(
                     )
                 }
                 if (voiceHelper != null && !isSending) {
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(6.dp))
                     Surface(
                         shape = CircleShape,
-                        color = if (isListening) colors.red.copy(alpha = 0.2f) else colors.surface,
+                        color = if (isListening) colors.red.copy(alpha = 0.18f) else colors.surface,
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .clickable {
                                 if (isListening) {
@@ -757,14 +814,16 @@ fun ChatScreen(
                             }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (isListening) "⏹" else "🎤",
-                                fontSize = 14.sp
+                            Icon(
+                                imageVector = if (isListening) ComposerIcons.StopSquare else ComposerIcons.Mic,
+                                contentDescription = if (isListening) "停止录音" else "语音输入",
+                                tint = if (isListening) colors.red else colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 val canSend = !isSending && (input.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty())
                 Surface(
                     shape = CircleShape,
@@ -790,21 +849,12 @@ fun ChatScreen(
                         }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (isSending) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(colors.onAccent)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "发送",
-                                tint = if (canSend) colors.onAccent else colors.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isSending) ComposerIcons.StopSquare else ComposerIcons.SendUp,
+                            contentDescription = if (isSending) "停止生成" else "发送",
+                            tint = if (isSending || canSend) colors.onAccent else colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -858,6 +908,46 @@ fun ChatScreen(
                     Text("取消", color = colors.textSecondary)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun AttachActionTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = AppTheme.colors
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp)
+    ) {
+        Surface(
+            color = colors.surfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, colors.border),
+            modifier = Modifier.size(44.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textPrimary
         )
     }
 }

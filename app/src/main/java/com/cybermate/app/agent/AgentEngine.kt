@@ -3,6 +3,8 @@ package com.cybermate.app.agent
 import android.content.Context
 import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.accessibility.FloatingStopOverlay
+import com.cybermate.app.data.AttachmentHelper
+import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.DeviceStatusHelper
 import com.cybermate.app.data.EvolutionRepository
@@ -23,6 +25,7 @@ import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.ToolExecutionLog
 import com.cybermate.app.security.PrivacyGuard
 import com.cybermate.app.security.QuietHoursGuard
+import com.cybermate.app.vision.LocalVisionHelper
 import com.cybermate.app.widget.CyberMateWidgetProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +63,7 @@ class AgentEngine(
     private val memoryRepository: MemoryRepository,
     private val petRepository: PetRepository,
     private val chatRepository: ChatRepository,
+    private val automationRepository: AutomationRepository,
     private val skillRepository: SkillRepository,
     private val evolutionRepository: EvolutionRepository,
     private val planRepository: PlanRepository,
@@ -92,7 +96,11 @@ class AgentEngine(
 
     fun resolveConfirmation(decision: ConfirmationDecision) {
         val currentPending = _pendingConfirmation.value
-        if (decision == ConfirmationDecision.ALLOW_ALWAYS && currentPending != null && currentPending.actionKey.isNotBlank()) {
+        if (decision == ConfirmationDecision.ALLOW_ALWAYS &&
+            currentPending != null &&
+            currentPending.actionKey.isNotBlank() &&
+            currentPending.actionKey != "dry_run_demo"
+        ) {
             reflectionScope.launch {
                 settingsRepository.addTrustedActionKey(currentPending.actionKey)
             }
@@ -100,6 +108,19 @@ class AgentEngine(
         confirmationDeferred?.complete(decision)
         confirmationDeferred = null
         _pendingConfirmation.value = null
+    }
+
+    suspend fun testConfirmationCard(): String {
+        val decision = requestInteractiveConfirmation(
+            title = "安全确认卡片演练（模拟高危操作）",
+            detail = "目标应用：模拟演示页面\n检测到敏感关键词「立即支付」。\n\n本次为安全机制演练，不会执行任何真实点击，也不会写入永久白名单。",
+            actionKey = "dry_run_demo"
+        )
+        return when (decision) {
+            ConfirmationDecision.DENY -> "演练结果：已拒绝（确认卡片拦截生效）"
+            ConfirmationDecision.ALLOW_ONCE -> "演练结果：已选择「这次允许」（确认卡片单次放行生效）"
+            ConfirmationDecision.ALLOW_ALWAYS -> "演练结果：已选择「以后都允许」（演示未写入白名单，功能正常）"
+        }
     }
 
     private suspend fun requestInteractiveConfirmation(
@@ -163,6 +184,12 @@ class AgentEngine(
         chatRepository.append(userMsg)
 
         val config = settingsRepository.getConfig()
+        val visionAugmentations = if (images.isNotEmpty()) {
+            buildImageContextAugmentation(config, cleanText, images)
+        } else {
+            ""
+        }
+        val primarySupportsVision = !AttachmentHelper.isLikelyTextOnlyModel(config.modelName)
         val recent = chatRepository.messages.value.takeLast(14)
         val history = recent.mapIndexed { idx, msg ->
             if (idx == recent.lastIndex && msg.id == userMsg.id) {
@@ -173,8 +200,8 @@ class AgentEngine(
                 } else ""
                 OpenAiMessageDto(
                     role = msg.role,
-                    content = msg.content + fileSection,
-                    imageDataUrls = images.map { it.dataUrl }
+                    content = msg.content + fileSection + visionAugmentations,
+                    imageDataUrls = if (primarySupportsVision) images.map { it.dataUrl } else emptyList()
                 )
             } else {
                 OpenAiMessageDto(role = msg.role, content = msg.content)
@@ -183,6 +210,59 @@ class AgentEngine(
         return runReActLoop(config, history, isAutonomous = false).onSuccess { assistantMsg ->
             chatRepository.append(assistantMsg)
         }
+    }
+
+    private suspend fun buildImageContextAugmentation(
+        config: ApiConfig,
+        userQuestion: String,
+        images: List<PreparedImage>
+    ): String {
+        val sb = StringBuilder()
+        val primarySupportsVision = !AttachmentHelper.isLikelyTextOnlyModel(config.modelName)
+        val visionCfg = if (!primarySupportsVision) AttachmentHelper.resolveVisionApiConfig(config) else null
+
+        if (!primarySupportsVision && visionCfg != null) {
+            _liveProgress.value = "正在调用视觉模型 (${visionCfg.modelName}) 解析图片画面..."
+            val visionRes = openAiClient.chatCompletion(
+                config = visionCfg,
+                messages = listOf(
+                    OpenAiMessageDto(
+                        role = "user",
+                        content = "请完整且准确地描述这些图片中的所有文字、数值、界面元素、报错信息或核心内容，以便回答用户的问题：${userQuestion.take(200)}",
+                        imageDataUrls = images.map { it.dataUrl }
+                    )
+                ),
+                tools = null
+            )
+            visionRes.onSuccess { msg ->
+                val text = msg.content.orEmpty().trim()
+                if (text.isNotEmpty()) {
+                    val safe = if (config.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(text) else text
+                    sb.appendLine("\n\n【辅助视觉模型画面解析 (${visionCfg.modelName})】")
+                    sb.appendLine(safe)
+                }
+            }.onFailure { err ->
+                sb.appendLine("\n\n【辅助视觉模型调用失败】${err.message ?: "未知错误"}（已降级为本地离线 OCR）")
+            }
+        }
+
+        images.forEachIndexed { idx, img ->
+            val localRes = runCatching { LocalVisionHelper.analyzeImageFile(img.localPath) }.getOrNull()
+            if (localRes != null) {
+                val summary = LocalVisionHelper.formatVisionSummary(
+                    result = localRes,
+                    includeCoords = false,
+                    maskSensitive = config.privacyMaskEnabled
+                )
+                sb.appendLine("\n\n【图片${idx + 1} (${img.name}) 本地离线 OCR 与二维码识别】")
+                sb.appendLine(summary)
+            }
+        }
+
+        if (!primarySupportsVision && visionCfg == null) {
+            sb.appendLine("\n（提示：当前主模型 ${config.modelName} 为纯文本模型，以上内容由本地离线中文 OCR 与二维码识别引擎提取；若遇到无文字的纯照片细节需要理解，可在「设置」中选填辅助视觉模型。）")
+        }
+        return sb.toString()
     }
 
     suspend fun regenerateLastReply(): Result<ChatMessage> {
@@ -475,6 +555,7 @@ class AgentEngine(
         val memoryContext = memoryRepository.buildContextBlock()
         val playbookContext = evolutionRepository.buildPlaybookContext()
         val activePlanContext = planRepository.buildActivePlanPromptBlock()
+        val activeRulesContext = automationRepository.buildActiveRulesPromptBlock()
         val skillsSummary = skillRepository.buildSkillsSummary()
         val quietRange = QuietHoursGuard.formatQuietRange(config.quietStartHour, config.quietEndHour)
         val inQuietNow = QuietHoursGuard.isInQuietHours(startHour = config.quietStartHour, endHour = config.quietEndHour)
@@ -507,15 +588,20 @@ class AgentEngine(
             appendLine("   - 启动应用调用 open_app（已内置 B站/微信/小红书/网易云/高德等常用别名）；若找不到先调 list_installed_apps 核对真实名称。")
             appendLine("   - 每次 open_app / click_node / input_text / swipe_screen 后系统都会自动附带 [最新屏幕状态]（含 #id 编号、控件类型、[可点]/[可输入]、id 与坐标），无需再多余调用 read_screen。")
             appendLine("   - 点击控件优先用 click_node(node_id)，比按文字更准确；输入搜索词优先用 input_text(text=..., node_id=..., submit=true) 一步输入并自动回车搜索。")
-            appendLine("   - 遇到开屏广告、更新提示或权限引导弹窗时，优先点击「跳过 / 关闭 / 暂不 / 取消」；若返回控件树为空且给出坐标回退指引，改用 tap_screen / swipe_screen 或请用户截图。")
+            appendLine("   - 视觉与识图通道：系统已内置离线中文 OCR 与二维码识别！用户发照片/截图时会自动附带 OCR/二维码结果；需要读取当前屏幕像素、图片、验证码、二维码或 WebView/无控件树画面时，请调用 capture_screen_ocr，不要声称自己没有视觉能力。")
+            appendLine("   - 遇到开屏广告、更新提示或权限引导弹窗时，优先点击「跳过 / 关闭 / 暂不 / 取消」；若返回控件树为空且给出坐标回退指引，改用 tap_screen / swipe_screen 或调用 capture_screen_ocr 获取带坐标文字。")
             appendLine("   - 如果连续 2 次提示界面无明显变化，换用其他 #id、swipe_screen 滑动或 tap_screen(x, y)，不要原地死循环。")
             appendLine("3. 安全与诚实原则：高危敏感操作会弹出卡片请博士选择「这次允许 / 以后都允许」，未获授权绝不强行执行；严禁假称已删除记忆或已设好闹钟却未得到工具成功回执。")
-            appendLine("4. 日期歧义确认 & 安静时段规则：")
+            appendLine("4. 日期歧义确认、规则真相源与安静时段规则：")
             appendLine("   - 日历锚点：今天=$todayLabel，明天=$tomorrowLabel，后天=$dayAfterLabel。")
+            appendLine("   - 定时任务是否有效一律以【当前生效自动化规则（系统实时真相源）】为准！若长期记忆中仍残存旧的「当前已设闹钟/叫醒」而真相源列表中不存在，视为已失效，严禁对用户声称仍然有效，并主动调用 delete_memory 清除过期记忆；新建一次性定时也不需要再写入永久 FACT 记忆。")
             appendLine("   - 遇到“明天”“后天”“8号”或深夜提到“明早”时，必须在回复或创建规则前明确折算成精确 YYYY-MM-DD HH:mm 并主动确认一遍，防止差一天误操作！")
             appendLine("   - 设定时提醒先按需调用 check_automation_health 自检通知和闹钟通道；一次性定时用 ONE_SHOT_TIME 且传精确 yyyy-MM-dd HH:mm 或 +Nm。")
             appendLine("   - 若开启免打扰时段（当前：${if (config.quietHoursEnabled) "开启 $quietRange" else "关闭"}），非紧急提醒禁止反复催促或弹窗打扰。")
-            appendLine("5. 记忆主权、计划与自检：写 EVENT 记忆可传 expires_at（到期自动休眠）；复杂任务先 create_plan 并逐歩 update_plan_step；自研技能后调用 verify_skill 验证用例。")
+            appendLine("5. 记忆主权、计划与自检：写 EVENT/临时定时记忆传 expires_at（到期自动休眠）；复杂任务先 create_plan 并逐步 update_plan_step；自研技能后调用 verify_skill 验证用例。")
+            appendLine()
+            appendLine("【当前生效自动化规则（系统实时真相源）】")
+            appendLine(activeRulesContext)
             appendLine()
             appendLine("【当前手机状态】")
             appendLine("- 时间: ${snap.currentTimeText} | 安静时段: ${if (config.quietHoursEnabled) "$quietRange (${if (inQuietNow) "当前处于安静时段" else "非安静时段"})" else "已关闭"}")

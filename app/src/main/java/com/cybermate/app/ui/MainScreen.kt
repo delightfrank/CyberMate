@@ -73,6 +73,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cybermate.app.BuildConfig
 import com.cybermate.app.CyberMateApp
 import com.cybermate.app.agent.ConfirmationDecision
+import com.cybermate.app.automation.AutomationScheduler
+import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.AutomationDiagnostics
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PreparedFile
@@ -81,6 +83,7 @@ import com.cybermate.app.data.VoiceAssistantHelper
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.ThemeMode
+import com.cybermate.app.model.TriggerType
 import com.cybermate.app.ui.components.CyberPetAvatar
 import com.cybermate.app.ui.screens.AutomationScreen
 import com.cybermate.app.ui.screens.ChatScreen
@@ -140,6 +143,7 @@ fun MainScreen(app: CyberMateApp) {
     var chatError by remember { mutableStateOf<String?>(null) }
     var testStatus by remember { mutableStateOf<String?>(null) }
     var verifyStatus by remember { mutableStateOf<String?>(null) }
+    var confirmDemoResult by remember { mutableStateOf<String?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
@@ -488,6 +492,7 @@ fun MainScreen(app: CyberMateApp) {
                         messages = messages,
                         isSending = isSending,
                         modelName = config.modelName,
+                        hasVisionModel = AttachmentHelper.resolveVisionApiConfig(config) != null,
                         voiceHelper = voiceHelper,
                         streamingText = streamingText,
                         streamingReasoning = streamingReasoning,
@@ -560,14 +565,19 @@ fun MainScreen(app: CyberMateApp) {
                         notifications = notifications,
                         onToggle = { id, enabled ->
                             app.automationRepository.toggleRule(id, enabled)
-                            app.automationRepository.getRule(id)?.let { app.scheduler.scheduleRule(it) }
+                            app.automationRepository.getRule(id)?.let { rule ->
+                                app.scheduler.scheduleRule(rule)
+                                if (!enabled) {
+                                    app.memoryRepository.expireMemoriesForRule(rule.id, rule.name)
+                                }
+                            }
                         },
                         onRunNow = { id ->
                             val rule = app.automationRepository.getRule(id)
-                            app.scheduler.runNow(id)
+                            app.scheduler.runNow(id, isTestRun = true)
                             val preflight = AutomationDiagnostics.runPreflight(context, config)
                             if (rule != null) {
-                                "已派发「${rule.name}」立即试跑（请稍候在下方执行历史或通知栏查看结果）。\n${preflight.summaryText}"
+                                "已派发「${rule.name}」无损试跑（不消耗正式定时次数，请稍候在下方执行历史或通知栏查看结果）。\n${preflight.summaryText}"
                             } else {
                                 preflight.summaryText
                             }
@@ -575,15 +585,23 @@ fun MainScreen(app: CyberMateApp) {
                         onRunPreflight = { AutomationDiagnostics.runPreflight(context, config) },
                         detectConflicts = { candidate -> app.automationRepository.detectConflicts(candidate) },
                         onDelete = { id ->
+                            app.automationRepository.getRule(id)?.let { rule ->
+                                app.memoryRepository.expireMemoriesForRule(rule.id, rule.name)
+                            }
                             app.scheduler.cancelRule(id)
                             app.automationRepository.deleteRule(id)
                         },
                         onCreateRule = { name, type, value, prompt, maxRuns, stopOnSuccess, maxRetries ->
+                            val parsed = if (type == TriggerType.ONE_SHOT_TIME) {
+                                AutomationScheduler.parseOneShotTrigger(value)
+                            } else null
+                            val finalValue = parsed?.normalizedValue ?: value
                             val rule = AutomationRule(
                                 id = UUID.randomUUID().toString(),
                                 name = name,
                                 triggerType = type,
-                                triggerValue = value,
+                                triggerValue = finalValue,
+                                scheduledTriggerAt = parsed?.triggerAtMillis,
                                 actionPrompt = prompt,
                                 enabled = true,
                                 maxRuns = maxRuns,
@@ -657,6 +675,11 @@ fun MainScreen(app: CyberMateApp) {
                         },
                         onRemoveTrustedAction = { key ->
                             scope.launch { app.settingsRepository.removeTrustedActionKey(key) }
+                        },
+                        onTestSafetyConfirmation = {
+                            scope.launch {
+                                confirmDemoResult = app.agentEngine.testConfirmationCard()
+                            }
                         }
                     )
                     else -> SettingsScreen(
@@ -780,6 +803,20 @@ fun MainScreen(app: CyberMateApp) {
                     enabled = downloadProgress == null,
                     onClick = { availableRelease = null }
                 ) { Text("稍后再说", color = colors.textSecondary) }
+            }
+        )
+    }
+
+    confirmDemoResult?.let { resultText ->
+        AlertDialog(
+            containerColor = colors.surface,
+            onDismissRequest = { confirmDemoResult = null },
+            title = { Text("安全确认卡片演练完成", color = colors.green, fontSize = 15.sp) },
+            text = { Text(resultText, color = colors.textPrimary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = { confirmDemoResult = null }) {
+                    Text("确定", color = colors.cyan)
+                }
             }
         )
     }

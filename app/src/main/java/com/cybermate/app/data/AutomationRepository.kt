@@ -35,6 +35,8 @@ class AutomationRepository(private val fileDir: File) {
     private val _logs = MutableStateFlow(loadLogs())
     val logs: StateFlow<List<ExecutionLog>> = _logs.asStateFlow()
 
+    private val inFlightRuleIds = mutableSetOf<String>()
+
     private fun loadRules(): List<AutomationRule> {
         if (!rulesFile.exists()) {
             val defaults = listOf(
@@ -153,14 +155,16 @@ class AutomationRepository(private val fileDir: File) {
                     val t1 = if (existing.triggerType == TriggerType.DAILY_TIME) {
                         AutomationScheduler.computeNextDailyTriggerMillis(existing.triggerValue)
                     } else {
-                        AutomationScheduler.computeOneShotTriggerMillis(existing.triggerValue)
+                        existing.scheduledTriggerAt
+                            ?: AutomationScheduler.computeOneShotTriggerMillis(existing.triggerValue)
                     }
                     val t2 = if (candidate.triggerType == TriggerType.DAILY_TIME) {
                         AutomationScheduler.computeNextDailyTriggerMillis(candidate.triggerValue)
                     } else {
-                        AutomationScheduler.computeOneShotTriggerMillis(candidate.triggerValue)
+                        candidate.scheduledTriggerAt
+                            ?: AutomationScheduler.computeOneShotTriggerMillis(candidate.triggerValue)
                     }
-                    abs(t1 - t2) <= 5 * 60_000L
+                    t1 > 0L && t2 > 0L && abs(t1 - t2) <= 5 * 60_000L
                 }
                 existing.triggerType == TriggerType.NOTIFICATION_RECEIVED &&
                     candidate.triggerType == TriggerType.NOTIFICATION_RECEIVED -> {
@@ -168,6 +172,93 @@ class AutomationRepository(private val fileDir: File) {
                 }
                 else -> false
             }
+        }
+    }
+
+    @Synchronized
+    fun tryBeginExecution(
+        ruleId: String,
+        isTestRun: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): AutomationRule? {
+        if (!inFlightRuleIds.add(ruleId)) return null
+        val rule = _rules.value.find { it.id == ruleId }
+        if (rule == null) {
+            inFlightRuleIds.remove(ruleId)
+            return null
+        }
+        if (!isTestRun) {
+            if (!rule.enabled) {
+                inFlightRuleIds.remove(ruleId)
+                return null
+            }
+            if (rule.maxRuns > 0 && rule.runCount >= rule.maxRuns) {
+                updateRule(ruleId) { it.copy(enabled = false) }
+                inFlightRuleIds.remove(ruleId)
+                return null
+            }
+            if ((rule.triggerType == TriggerType.ONE_SHOT_TIME || rule.triggerType == TriggerType.DAILY_TIME) &&
+                rule.lastRunAt != null &&
+                nowMillis - rule.lastRunAt < 60_000L
+            ) {
+                inFlightRuleIds.remove(ruleId)
+                return null
+            }
+            if (rule.triggerType == TriggerType.ONE_SHOT_TIME) {
+                updateRule(ruleId) { it.copy(enabled = false) }
+            }
+        }
+        return rule
+    }
+
+    @Synchronized
+    fun finishExecution(ruleId: String) {
+        inFlightRuleIds.remove(ruleId)
+    }
+
+    @Synchronized
+    fun markExpiredIfPast(ruleId: String) {
+        updateRule(ruleId) {
+            it.copy(
+                enabled = false,
+                lastResult = "⏰ 设定时间已过期，未触发并自动停用"
+            )
+        }
+    }
+
+    @Synchronized
+    fun recordTestExecution(ruleId: String, ruleName: String, success: Boolean, summary: String) {
+        val now = System.currentTimeMillis()
+        val updatedRules = _rules.value.map { rule ->
+            if (rule.id != ruleId) rule
+            else rule.copy(lastResult = "[试跑] $summary".take(120))
+        }
+        _rules.value = updatedRules
+        persistRules(updatedRules)
+
+        val log = ExecutionLog(
+            id = UUID.randomUUID().toString(),
+            ruleId = ruleId,
+            ruleName = ruleName,
+            timestamp = now,
+            success = success,
+            summary = "[试跑验证] $summary"
+        )
+        val updatedLogs = (listOf(log) + _logs.value).take(60)
+        _logs.value = updatedLogs
+        persistLogs(updatedLogs)
+    }
+
+    fun buildActiveRulesPromptBlock(nowMillis: Long = System.currentTimeMillis()): String {
+        val active = _rules.value.filter { it.enabled }
+        if (active.isEmpty()) {
+            return "当前没有任何处于启用状态的自动化规则。"
+        }
+        return active.joinToString("\n") { r ->
+            val nextLabel = AutomationScheduler.formatNextTriggerLabel(r.triggerType, r.triggerValue, nowMillis)
+            val lim = if (r.maxRuns > 0) "剩余${(r.maxRuns - r.runCount).coerceAtLeast(0)}/${r.maxRuns}次" else "已执行${r.runCount}次"
+            val hint = if (nextLabel.isNotBlank()) " | $nextLabel" else ""
+            "- 「${r.name}」(id=${r.id}) [${r.triggerType.label} ${r.triggerValue}$hint | $lim]"
         }
     }
 
@@ -258,7 +349,7 @@ class AutomationRepository(private val fileDir: File) {
                 }
                 rule.copy(
                     consecutiveFailures = failures,
-                    enabled = if (autoDisable) false else rule.enabled,
+                    enabled = if (autoDisable) false else if (shouldRetry) true else rule.enabled,
                     lastRunAt = now,
                     lastResult = "❌ $statusNote：$errorSummary".take(120)
                 )
