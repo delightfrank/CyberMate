@@ -58,7 +58,10 @@ data class ApiConfig(
     val quietHoursEnabled: Boolean = true,
     val quietStartHour: Int = 23,
     val quietEndHour: Int = 7,
-    val trustedActionKeys: Set<String> = emptySet()
+    val trustedActionKeys: Set<String> = emptySet(),
+    val visionBaseUrl: String = "",
+    val visionApiKey: String = "",
+    val visionModelName: String = ""
 )
 
 data class ApiPresetTemplate(
@@ -72,4 +75,11 @@ val API_PRESET_TEMPLATES = listOf(
     ApiPresetTemplate("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
     ApiPresetTemplate("硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
     ApiPresetTemplate("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini")
+)
+
+val VISION_PRESET_TEMPLATES = listOf(
+    ApiPresetTemplate("智谱 GLM-4V-Flash", "https://open.bigmodel.cn/api/paas/v4", "glm-4v-flash"),
+    ApiPresetTemplate("通义千问 Qwen-VL", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-vl-max-latest"),
+    ApiPresetTemplate("硅基流动 Qwen2.5-VL", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-VL-72B-Instruct"),
+    ApiPresetTemplate("OpenAI GPT-4o-mini", "https://api.openai.com/v1", "gpt-4o-mini")
 )

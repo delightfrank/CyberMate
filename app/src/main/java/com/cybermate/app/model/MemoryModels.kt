@@ -17,7 +17,8 @@ data class MemoryItem(
     val content: String,
     val reason: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val expiresAt: Long? = null
+    val expiresAt: Long? = null,
+    val relatedRuleId: String? = null
 ) {
     fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
         expiresAt != null && expiresAt < nowMillis

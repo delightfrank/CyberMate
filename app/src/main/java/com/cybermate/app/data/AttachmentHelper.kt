@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
+import com.cybermate.app.model.ApiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -30,10 +31,34 @@ object AttachmentHelper {
     fun isLikelyTextOnlyModel(modelName: String): Boolean {
         val lower = modelName.trim().lowercase()
         if (lower.isEmpty()) return false
-        val visionMarkers = listOf("vl", "vision", "4o", "4.1", "4.5", "gemini", "claude-3", "claude-sonnet-4", "claude-opus-4", "omni", "qvq", "pixtral", "grok-2-vision")
+        val visionMarkers = listOf(
+            "vl", "vision", "4o", "4.1", "4.5", "gemini",
+            "claude-3", "claude-sonnet-4", "claude-opus-4",
+            "omni", "qvq", "pixtral", "grok-2-vision",
+            "glm-4v", "glm-4.1v", "minicpm-v", "internvl", "step-1v"
+        )
         if (visionMarkers.any { lower.contains(it) }) return false
         val textOnlyMarkers = listOf("deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1", "qwen-plus", "qwen-turbo", "qwen-max")
         return textOnlyMarkers.any { lower.contains(it) }
+    }
+
+    fun resolveVisionApiConfig(config: ApiConfig): ApiConfig? {
+        if (config.visionModelName.isNotBlank()) {
+            val resolvedKey = config.visionApiKey.ifBlank { config.apiKey }
+            val resolvedBase = config.visionBaseUrl.ifBlank { config.baseUrl }
+            if (resolvedKey.isNotBlank() && resolvedBase.isNotBlank()) {
+                return config.copy(
+                    baseUrl = resolvedBase,
+                    apiKey = resolvedKey,
+                    modelName = config.visionModelName
+                )
+            }
+        }
+        return if (!isLikelyTextOnlyModel(config.modelName) && config.apiKey.isNotBlank() && config.baseUrl.isNotBlank()) {
+            config
+        } else {
+            null
+        }
     }
 
     fun createTempCameraFileAndUri(context: Context): Pair<File, Uri> {

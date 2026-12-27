@@ -17,6 +17,7 @@ import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.data.UsageRepository
+import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.EvolutionLesson
@@ -45,6 +46,9 @@ import com.cybermate.app.ui.components.MdSegment
 import com.cybermate.app.ui.components.parseMarkdownSegments
 import com.cybermate.app.ui.theme.resolvePalette
 import com.cybermate.app.update.UpdateManager
+import com.cybermate.app.vision.LocalVisionHelper
+import com.cybermate.app.vision.LocalVisionResult
+import com.cybermate.app.vision.OcrLineBlock
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -728,5 +732,152 @@ class CyberMateCoreTest {
 
         val key = ActionSafetyGuard.buildActionTrustKey("立即支付 99 元", "com.taobao.taobao")
         assertEquals("com.taobao.taobao|立即支付", key)
+    }
+
+    @Test
+    fun automationScheduler_rejectsPastOneShotAndNormalizesFormats() {
+        val nowCal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 27, 10, 20, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val now = nowCal.timeInMillis
+
+        // Past year/date must NEVER clamp to now + 5s!
+        val pastRes = AutomationScheduler.parseOneShotTrigger("2025-12-28 08:00", now)
+        assertEquals(null, pastRes.triggerAtMillis)
+        assertTrue(pastRes.error?.contains("早于当前时间") == true)
+        assertEquals(-1L, AutomationScheduler.computeOneShotTriggerMillis("2025-12-28 08:00", now))
+
+        // Invalid text must fail instead of falling back to daily time
+        val invalidRes = AutomationScheduler.parseOneShotTrigger("下礼拜早点叫我", now)
+        assertEquals(null, invalidRes.triggerAtMillis)
+        assertTrue(invalidRes.error?.contains("无法解析") == true)
+
+        // ISO T-separator & seconds should normalize cleanly for future datetime
+        val isoRes = AutomationScheduler.parseOneShotTrigger("2026-12-28T08:00:00", now)
+        assertEquals(null, isoRes.error)
+        assertEquals("2026-12-28 08:00", isoRes.normalizedValue)
+        assertTrue((isoRes.triggerAtMillis ?: 0L) > now + 20 * 3_600_000L)
+
+        // Relative +30m should resolve to 10:50 on same day
+        val relRes = AutomationScheduler.parseOneShotTrigger("+30m", now)
+        assertEquals(null, relRes.error)
+        assertEquals("2026-12-27 10:50", relRes.normalizedValue)
+    }
+
+    @Test
+    fun automationRepository_preventsDuplicateConcurrentExecutionAndPreservesRuleOnTestRun() {
+        val tempDir = File.createTempFile("dup_guard_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = AutomationRepository(tempDir)
+        val oneShot = AutomationRule(
+            id = "r_wake",
+            name = "明早叫醒",
+            triggerType = TriggerType.ONE_SHOT_TIME,
+            triggerValue = "2026-12-28 08:00",
+            scheduledTriggerAt = 2_000_000_000_000L,
+            actionPrompt = "叫醒博士",
+            enabled = true,
+            maxRuns = 1,
+            stopOnSuccess = true
+        )
+        repo.addRule(oneShot)
+
+        // Test run must NOT consume runCount or disable the formal one-shot rule
+        val testAcquired = repo.tryBeginExecution("r_wake", isTestRun = true)
+        assertTrue(testAcquired != null)
+        // Concurrent acquisition while in-flight must be blocked
+        assertEquals(null, repo.tryBeginExecution("r_wake", isTestRun = false))
+        repo.recordTestExecution("r_wake", "明早叫醒", true, "通道正常")
+        repo.finishExecution("r_wake")
+
+        assertTrue(repo.getRule("r_wake")?.enabled == true)
+        assertEquals(0, repo.getRule("r_wake")?.runCount)
+
+        // Real execution pre-disables one-shot rule atomically
+        val realAcquired = repo.tryBeginExecution("r_wake", isTestRun = false)
+        assertTrue(realAcquired != null)
+        assertFalse(repo.getRule("r_wake")?.enabled == true)
+        repo.recordExecution("r_wake", "明早叫醒", true, "已发送叫醒")
+        repo.finishExecution("r_wake")
+        assertEquals(1, repo.getRule("r_wake")?.runCount)
+
+        // Subsequent trigger attempts are blocked
+        assertEquals(null, repo.tryBeginExecution("r_wake", isTestRun = false))
+    }
+
+    @Test
+    fun memoryRepository_autoExpiresDateMemoriesAnyCategoryAndOnRuleDelete() {
+        val tempDir = File.createTempFile("mem_rule_sync_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = MemoryRepository(tempDir)
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 27, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val item = repo.addMemory(
+            content = "当前已设：一次性叫醒 12-28 08:00",
+            category = MemoryCategory.FACT,
+            reason = "设置叫醒",
+            relatedRuleId = "r_wake"
+        )
+        // Even as FACT, explicit MM-dd HH:mm should auto-assign expiry ~ 2h after target time
+        assertTrue(item.expiresAt != null)
+
+        // Deleting/disabling rule immediately expires linked memories
+        val expiredCount = repo.expireMemoriesForRule("r_wake", "一次性叫醒", cal.timeInMillis)
+        assertEquals(1, expiredCount)
+        assertTrue(repo.memories.value.first().isExpired(cal.timeInMillis))
+        val promptBlock = MemoryRepository.formatContextBlock(UserProfile(), repo.memories.value, cal.timeInMillis)
+        assertFalse(promptBlock.contains("一次性叫醒"))
+    }
+
+    @Test
+    fun localVisionHelper_formatsOcrAndQrWithMaskingAndVisionRouting() {
+        val result = LocalVisionResult(
+            fullText = "验证码 482910\n顺丰取件码 12-34",
+            lines = listOf(
+                OcrLineBlock("验证码 482910", 540, 620),
+                OcrLineBlock("手机 13812345678", 540, 720)
+            ),
+            qrCodes = listOf("https://example.com/qr?token=abc"),
+            imageWidth = 1080,
+            imageHeight = 2400
+        )
+        val summary = LocalVisionHelper.formatVisionSummary(result, includeCoords = true, maskSensitive = true)
+        assertTrue(summary.contains("二维码"))
+        assertTrue(summary.contains("https://example.com/qr?token=abc"))
+        assertTrue(summary.contains("@(540,620)"))
+        assertFalse(summary.contains("482910"))
+        assertFalse(summary.contains("13812345678"))
+        assertTrue(summary.contains("[已脱敏验证码]"))
+        assertTrue(summary.contains("138****5678"))
+
+        // DeepSeek text-only with optional vision model configured -> routes to vision model
+        val dsWithVision = ApiConfig(
+            baseUrl = "https://api.deepseek.com/v1",
+            apiKey = "sk-main",
+            modelName = "deepseek-chat",
+            visionBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
+            visionApiKey = "sk-vis",
+            visionModelName = "glm-4v-flash"
+        )
+        val routed = AttachmentHelper.resolveVisionApiConfig(dsWithVision)
+        assertEquals("glm-4v-flash", routed?.modelName)
+        assertEquals("https://open.bigmodel.cn/api/paas/v4", routed?.baseUrl)
+
+        // DeepSeek without auxiliary vision model -> returns null (uses local OCR)
+        val dsNoVision = ApiConfig(baseUrl = "https://api.deepseek.com/v1", apiKey = "sk-main", modelName = "deepseek-chat")
+        assertEquals(null, AttachmentHelper.resolveVisionApiConfig(dsNoVision))
+
+        // GPT-4o primary model -> resolves directly to primary config
+        val gpt4o = ApiConfig(baseUrl = "https://api.openai.com/v1", apiKey = "sk-oa", modelName = "gpt-4o-mini")
+        assertEquals("gpt-4o-mini", AttachmentHelper.resolveVisionApiConfig(gpt4o)?.modelName)
     }
 }

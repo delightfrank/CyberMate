@@ -126,7 +126,7 @@ jobs:
               print(f"Attempting to upload {apk_file} ({apk_mb:.2f} MB) to Gitee Release...", flush=True)
               res = subprocess.run([
                   "curl", "-A", "Mozilla/5.0", "--http1.1", "-H", "Expect:",
-                  "--connect-timeout", "15", "--max-time", "60",
+                  "--connect-timeout", "15", "--max-time", "180",
                   "-fsS", "-w", "\nHTTP %{http_code} | time=%{time_total}s\n",
                   "-X", "POST",
                   f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files",

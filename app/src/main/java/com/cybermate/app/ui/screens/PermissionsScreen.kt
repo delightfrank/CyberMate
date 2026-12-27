@@ -64,7 +64,8 @@ import com.cybermate.app.ui.theme.AppTheme
 fun PermissionsScreen(
     config: ApiConfig = ApiConfig(),
     onUpdateConfig: (ApiConfig) -> Unit = {},
-    onRemoveTrustedAction: (String) -> Unit = {}
+    onRemoveTrustedAction: (String) -> Unit = {},
+    onTestSafetyConfirmation: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -349,6 +350,14 @@ fun PermissionsScreen(
                                         }
                                     }
                                 }
+                            }
+                            OutlinedButton(
+                                border = BorderStroke(1.dp, colors.amber),
+                                shape = RoundedCornerShape(10.dp),
+                                onClick = onTestSafetyConfirmation,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("演练高危安全确认卡片", fontSize = 12.sp, color = colors.amber)
                             }
                         }
                     }

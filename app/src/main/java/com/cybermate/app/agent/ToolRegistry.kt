@@ -5,6 +5,7 @@ import com.cybermate.app.accessibility.ActionSafetyGuard
 import com.cybermate.app.accessibility.CyberMateAccessibilityService
 import com.cybermate.app.accessibility.RiskLevel
 import com.cybermate.app.automation.AutomationScheduler
+import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.AutomationDiagnostics
 import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.DeviceStatusHelper
@@ -20,11 +21,13 @@ import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.MemoryCategory
 import com.cybermate.app.model.OpenAiFunctionDefDto
+import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.OpenAiToolDefDto
 import com.cybermate.app.model.PlanStepStatus
 import com.cybermate.app.model.SkillType
 import com.cybermate.app.model.TriggerType
 import com.cybermate.app.security.PrivacyGuard
+import com.cybermate.app.vision.LocalVisionHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -60,7 +63,8 @@ class ToolRegistry(
     private val evolutionRepository: EvolutionRepository,
     private val planRepository: PlanRepository,
     private val usageRepository: UsageRepository,
-    private val scheduler: AutomationScheduler
+    private val scheduler: AutomationScheduler,
+    private val openAiClient: OpenAiClient
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient.Builder()
@@ -430,6 +434,14 @@ class ToolRegistry(
                 putJsonObject("skill_id_or_name") { put("type", "string"); put("description", "技能 ID 或名称") }
             },
             required = listOf("skill_id_or_name")
+        ),
+        toolDef(
+            name = "capture_screen_ocr",
+            description = "【视觉识图通道】对当前手机屏幕实时截屏（Android 11+ 无障碍直截），并运行本地离线中文 OCR + 二维码识别；若已配置视觉模型或支持多模态的主模型，还会结合多模态理解画面、报错截图或图标。",
+            properties = buildJsonObject {
+                putJsonObject("question") { put("type", "string"); put("description", "可选：希望重点识别或回答的问题（如：提取取件码、读取报错提示、找到发送按钮坐标）") }
+                putJsonObject("use_vision_model") { put("type", "boolean"); put("description", "可选：有视觉模型时是否同步发往视觉模型分析画面，默认 true") }
+            }
         )
     )
 
@@ -462,7 +474,7 @@ class ToolRegistry(
                 val reason = args.str("reason")
                 val expRaw = args.str("expires_at")
                 val expiresAt = if (expRaw.isNotBlank()) {
-                    AutomationScheduler.computeOneShotTriggerMillis(expRaw)
+                    AutomationScheduler.parseOneShotTrigger(expRaw).triggerAtMillis
                 } else {
                     null
                 }
@@ -541,36 +553,46 @@ class ToolRegistry(
                 if (triggerType == TriggerType.ONE_SHOT_TIME && AutomationScheduler.containsAmbiguousDateText(triggerVal)) {
                     "日期格式存在歧义（「$triggerVal」），请先与用户确认具体日期（例如 明天/后天 对应的 yyyy-MM-dd HH:mm），再传入精确格式或 +Nm 创建规则。"
                 } else {
-                    val rule = AutomationRule(
-                        id = UUID.randomUUID().toString(),
-                        name = ruleName,
-                        description = "由对话创建 (${triggerType.label} $triggerVal)",
-                        triggerType = triggerType,
-                        triggerValue = triggerVal,
-                        actionPrompt = actionPrompt,
-                        enabled = true,
-                        maxRuns = maxRuns,
-                        stopOnSuccess = stopOnSuccess,
-                        maxRetries = maxRetries,
-                        retryDelayMinutes = retryDelay
-                    )
-                    val conflicts = automationRepository.detectConflicts(rule)
-                    if (conflicts.isNotEmpty() && !allowDup) {
-                        val names = conflicts.joinToString("、") { "「${it.name}」(id=${it.id}, ${it.triggerType.label} ${it.triggerValue})" }
-                        "⚠️ 检测到相似或同时间重叠规则：$names。请询问用户是要调用 update_automation_rule 合并修改，还是传入 allow_duplicate=true 独立保留。"
+                    val parsedOneShot = if (triggerType == TriggerType.ONE_SHOT_TIME) {
+                        AutomationScheduler.parseOneShotTrigger(triggerVal)
+                    } else null
+
+                    if (parsedOneShot?.error != null) {
+                        "创建规则失败：${parsedOneShot.error}"
                     } else {
-                        automationRepository.addRule(rule)
-                        scheduler.scheduleRule(rule)
-                        val exactResolved = AutomationScheduler.formatExactResolvedDateTime(triggerType, triggerVal)
-                        val nextHint = if (exactResolved.isNotBlank()) "精确触发：$exactResolved"
-                        else AutomationScheduler.formatNextTriggerLabel(triggerType, triggerVal)
-                        val condParts = buildList {
-                            if (maxRuns > 0) add("最多执行${maxRuns}次")
-                            if (stopOnSuccess) add("成功一次即停")
-                            if (maxRetries > 0) add("失败重试${maxRetries}次")
-                            if (nextHint.isNotBlank()) add(nextHint)
-                        }.joinToString("，")
-                        "已创建并启用规则「$ruleName」(id=${rule.id}, ${triggerType.label} $triggerVal${if (condParts.isNotEmpty()) "；$condParts" else ""})"
+                        val finalTriggerVal = parsedOneShot?.normalizedValue ?: triggerVal
+                        val rule = AutomationRule(
+                            id = UUID.randomUUID().toString(),
+                            name = ruleName,
+                            description = "由对话创建 (${triggerType.label} $finalTriggerVal)",
+                            triggerType = triggerType,
+                            triggerValue = finalTriggerVal,
+                            scheduledTriggerAt = parsedOneShot?.triggerAtMillis,
+                            actionPrompt = actionPrompt,
+                            enabled = true,
+                            maxRuns = maxRuns,
+                            stopOnSuccess = stopOnSuccess,
+                            maxRetries = maxRetries,
+                            retryDelayMinutes = retryDelay
+                        )
+                        val conflicts = automationRepository.detectConflicts(rule)
+                        if (conflicts.isNotEmpty() && !allowDup) {
+                            val names = conflicts.joinToString("、") { "「${it.name}」(id=${it.id}, ${it.triggerType.label} ${it.triggerValue})" }
+                            "⚠️ 检测到相似或同时间重叠规则：$names。请询问用户是要调用 update_automation_rule 合并修改，还是传入 allow_duplicate=true 独立保留。"
+                        } else {
+                            automationRepository.addRule(rule)
+                            scheduler.scheduleRule(rule)
+                            val exactResolved = AutomationScheduler.formatExactResolvedDateTime(triggerType, finalTriggerVal)
+                            val nextHint = if (exactResolved.isNotBlank()) "精确触发：$exactResolved"
+                            else AutomationScheduler.formatNextTriggerLabel(triggerType, finalTriggerVal)
+                            val condParts = buildList {
+                                if (maxRuns > 0) add("最多执行${maxRuns}次")
+                                if (stopOnSuccess) add("成功一次即停")
+                                if (maxRetries > 0) add("失败重试${maxRetries}次")
+                                if (nextHint.isNotBlank()) add(nextHint)
+                            }.joinToString("，")
+                            "已创建并启用规则「$ruleName」(id=${rule.id}, ${triggerType.label} $finalTriggerVal${if (condParts.isNotEmpty()) "；$condParts" else ""})"
+                        }
                     }
                 }
             }
@@ -579,7 +601,11 @@ class ToolRegistry(
                 if (rules.isEmpty()) "当前没有任何自动化规则" else rules.joinToString("\n") { r ->
                     val lim = if (r.maxRuns > 0) "/上限${r.maxRuns}" else ""
                     val stopTag = if (r.stopOnSuccess) " | 成功即停" else ""
-                    "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}] (${r.triggerType.label} ${r.triggerValue}, 已运行${r.runCount}次$lim$stopTag)"
+                    val nextLabel = if (r.enabled) {
+                        val l = AutomationScheduler.formatNextTriggerLabel(r.triggerType, r.triggerValue)
+                        if (l.isNotBlank()) " | $l" else ""
+                    } else ""
+                    "- ${r.name} (id=${r.id}) [${if (r.enabled) "启用" else "停用"}] (${r.triggerType.label} ${r.triggerValue}$nextLabel, 已运行${r.runCount}次$lim$stopTag)"
                 }
             }
             "update_automation_rule" -> {
@@ -592,27 +618,40 @@ class ToolRegistry(
                     val nextType = args.str("trigger_type").takeIf { it.isNotBlank() }?.let { raw ->
                         runCatching { TriggerType.valueOf(raw.uppercase()) }.getOrNull()
                     } ?: existing.triggerType
-                    val nextVal = args.str("trigger_value").ifBlank { existing.triggerValue }
-                    val nextPrompt = args.str("action_prompt").ifBlank { existing.actionPrompt }
-                    val nextMaxRuns = args["max_runs"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(0)
-                        ?: existing.maxRuns
-                    val nextStopOnSuccess = args["stop_on_success"]?.jsonPrimitive?.booleanOrNull
-                        ?: existing.stopOnSuccess
-                    val updated = automationRepository.updateRule(existing.id) {
-                        it.copy(
-                            enabled = nextEnabled,
-                            triggerType = nextType,
-                            triggerValue = nextVal,
-                            actionPrompt = nextPrompt,
-                            maxRuns = nextMaxRuns,
-                            stopOnSuccess = nextStopOnSuccess
-                        )
-                    }
-                    if (updated != null) {
-                        scheduler.scheduleRule(updated)
-                        "已更新规则「${updated.name}」[${if (updated.enabled) "启用" else "停用"}] (${updated.triggerType.label} ${updated.triggerValue})"
+                    val rawNextVal = args.str("trigger_value").ifBlank { existing.triggerValue }
+                    val parsedOneShot = if (nextType == TriggerType.ONE_SHOT_TIME && nextEnabled) {
+                        AutomationScheduler.parseOneShotTrigger(rawNextVal)
+                    } else null
+
+                    if (parsedOneShot?.error != null) {
+                        "更新规则失败：${parsedOneShot.error}"
                     } else {
-                        "更新规则失败"
+                        val nextVal = parsedOneShot?.normalizedValue ?: rawNextVal
+                        val nextPrompt = args.str("action_prompt").ifBlank { existing.actionPrompt }
+                        val nextMaxRuns = args["max_runs"]?.jsonPrimitive?.content?.toIntOrNull()?.coerceAtLeast(0)
+                            ?: existing.maxRuns
+                        val nextStopOnSuccess = args["stop_on_success"]?.jsonPrimitive?.booleanOrNull
+                            ?: existing.stopOnSuccess
+                        val updated = automationRepository.updateRule(existing.id) {
+                            it.copy(
+                                enabled = nextEnabled,
+                                triggerType = nextType,
+                                triggerValue = nextVal,
+                                scheduledTriggerAt = if (nextType == TriggerType.ONE_SHOT_TIME) parsedOneShot?.triggerAtMillis else null,
+                                actionPrompt = nextPrompt,
+                                maxRuns = nextMaxRuns,
+                                stopOnSuccess = nextStopOnSuccess
+                            )
+                        }
+                        if (updated != null) {
+                            scheduler.scheduleRule(updated)
+                            if (!updated.enabled) {
+                                memoryRepository.expireMemoriesForRule(updated.id, updated.name)
+                            }
+                            "已更新规则「${updated.name}」[${if (updated.enabled) "启用" else "停用"}] (${updated.triggerType.label} ${updated.triggerValue})"
+                        } else {
+                            "更新规则失败"
+                        }
                     }
                 }
             }
@@ -624,7 +663,9 @@ class ToolRegistry(
                 } else {
                     scheduler.cancelRule(existing.id)
                     automationRepository.deleteRule(existing.id)
-                    "已彻底删除规则「${existing.name}」并取消了对应的闹钟/调度。"
+                    val expCount = memoryRepository.expireMemoriesForRule(existing.id, existing.name)
+                    val memNote = if (expCount > 0) "，并同步使 $expCount 条关联日程记忆失效。" else "。"
+                    "已彻底删除规则「${existing.name}」并取消了对应的闹钟/调度$memNote"
                 }
             }
             "get_automation_logs" -> {
@@ -920,6 +961,10 @@ class ToolRegistry(
             "list_plans" -> planRepository.formatPlansSummary()
             "get_usage_stats" -> usageRepository.formatSummary(settingsRepository.getConfig().modelName)
             "verify_skill" -> verifySkillById(args.str("skill_id_or_name"))
+            "capture_screen_ocr" -> executeScreenCaptureAndOcr(
+                question = args.str("question"),
+                useVisionModel = args["use_vision_model"]?.jsonPrimitive?.booleanOrNull ?: true
+            )
             else -> "未知工具: $name"
         }
     }
@@ -1004,6 +1049,63 @@ class ToolRegistry(
                 "【已激活自建技能「${skill.name}」(v${skill.version}, ${skill.type.label})】\n" +
                     "请严格按下列已渲染模板/操作步骤执行并给出最终结果：\n\n$rendered"
             }
+        }
+    }
+
+    private suspend fun executeScreenCaptureAndOcr(question: String, useVisionModel: Boolean): String {
+        val cfg = settingsRepository.getConfig()
+        if (!cfg.allowAgentReadScreen) {
+            return "隐私设置已禁止读取屏幕内容，可在「权限中心 → 隐私分项授权」中重新开启。"
+        }
+        val service = CyberMateAccessibilityService.instance
+            ?: return "无障碍服务尚未开启，无法实时截屏；请前往「权限中心」开启无障碍服务，或直接在聊天栏点击「+ -> 相册/拍照」发图。"
+
+        val (bmp, info) = service.captureScreenshotBitmap()
+        if (bmp == null) {
+            return info.ifBlank { "无法捕获屏幕图像" }
+        }
+        return try {
+            val ocrResult = LocalVisionHelper.analyzeBitmap(bmp)
+            val ocrSummary = LocalVisionHelper.formatVisionSummary(
+                result = ocrResult,
+                includeCoords = true,
+                maskSensitive = cfg.privacyMaskEnabled
+            )
+            val sb = StringBuilder()
+            if (info.isNotBlank()) sb.appendLine("当前前景应用: $info")
+            sb.appendLine(ocrSummary)
+
+            val visionCfg = if (useVisionModel) AttachmentHelper.resolveVisionApiConfig(cfg) else null
+            if (visionCfg != null) {
+                val dataUrl = LocalVisionHelper.encodeBitmapToDataUrl(bmp, maxDim = 1024, quality = 75)
+                val prompt = question.ifBlank {
+                    "请简洁准确描述当前手机屏幕上的核心画面、文字、弹窗提示、报错原因以及可操作区域。"
+                }
+                val res = openAiClient.chatCompletion(
+                    config = visionCfg,
+                    messages = listOf(
+                        OpenAiMessageDto(
+                            role = "user",
+                            content = prompt,
+                            imageDataUrls = listOf(dataUrl)
+                        )
+                    ),
+                    tools = null
+                )
+                res.onSuccess { msg ->
+                    val rawVision = msg.content.orEmpty().trim()
+                    if (rawVision.isNotEmpty()) {
+                        val safeVision = if (cfg.privacyMaskEnabled) PrivacyGuard.maskSensitiveText(rawVision) else rawVision
+                        sb.appendLine("\n【视觉模型画面解析 (${visionCfg.modelName})】")
+                        sb.appendLine(safeVision)
+                    }
+                }.onFailure { err ->
+                    sb.appendLine("\n【视觉模型调用异常】${err.message ?: "未知错误"}（已保留本地 OCR 与坐标结果）")
+                }
+            }
+            sb.toString().trim()
+        } finally {
+            bmp.recycle()
         }
     }
 
