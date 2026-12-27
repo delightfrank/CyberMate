@@ -14,7 +14,9 @@ data class ChannelCheckItem(
 data class PreflightReport(
     val allPassed: Boolean,
     val items: List<ChannelCheckItem>,
-    val summaryText: String
+    val summaryText: String,
+    val channelHealthSummary: String = "",
+    val taskReadinessSummary: String = ""
 )
 
 object AutomationDiagnostics {
@@ -102,24 +104,31 @@ object AutomationDiagnostics {
         val items = coreItems + perceptionItems
         val coreAllOk = coreItems.all { it.passed }
         val failedCore = coreItems.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
-        val failedExt = perceptionItems.filter { !it.passed }.joinToString("；") { "${it.name}(${it.detail})" }
-        val noActiveRulesNote = if (activeRuleCount == 0) "，但当前没有任何启用中的定时规则（0 条生效）" else ""
-        val summary = when {
-            items.all { it.passed } ->
-                "✅ 全部 ${items.size} 项通道与规则自检通过（定时核心 5 项 + 无障碍读屏/截屏 + 通知感知 + 生效规则均就绪）。"
-            coreAllOk && activeRuleCount == 0 ->
-                "⚠️ 定时核心 5 项通过$noActiveRulesNote；未开启扩展/异常项：$failedExt。"
-            coreAllOk ->
-                "⚠️ 定时核心 5 项通过，但视觉/感知扩展未全开：$failedExt（不影响定时提醒，但影响读屏/截屏识字或通知抓取）。"
-            else -> {
-                val allFailed = listOf(failedCore, failedExt).filter { it.isNotBlank() }.joinToString("；")
-                "❌ 检测到定时阻塞风险：$allFailed"
-            }
+        val failedPerception = perceptionItems.filter { it.name != "已启用定时规则" && !it.passed }
+            .joinToString("；") { "${it.name}(${it.detail})" }
+
+        val channelHealthSummary = when {
+            coreAllOk && failedPerception.isBlank() -> "✅ 通道健康：7 项基础与感知通道全部就绪"
+            coreAllOk -> "⚠️ 定时基础 5 项通过；感知扩展未开：$failedPerception"
+            else -> "❌ 通道异常：$failedCore"
         }
+        val taskReadinessSummary = when {
+            activeRuleCount > 0 -> "✅ 任务调度：当前有 $activeRuleCount 条生效规则待执行"
+            activeRuleCount == 0 -> "💡 任务状态：当前为 0 条启用规则（默认早报/低电量均为停用），明早不会触发；可在对话里说“明早 08:00 一次性叫醒我”或在规则页启用早报。"
+            else -> ""
+        }
+        val summary = buildString {
+            appendLine("【通道健康】$channelHealthSummary")
+            if (taskReadinessSummary.isNotBlank()) {
+                appendLine("【任务状态】$taskReadinessSummary")
+            }
+        }.trim()
         return PreflightReport(
             allPassed = items.all { it.passed },
             items = items,
-            summaryText = summary
+            summaryText = summary,
+            channelHealthSummary = channelHealthSummary,
+            taskReadinessSummary = taskReadinessSummary
         )
     }
 }

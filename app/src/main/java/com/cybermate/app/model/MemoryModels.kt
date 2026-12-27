@@ -42,6 +42,8 @@ data class UserProfile(
     val frequentPlaces: String = "待观察",
     val communicationStyle: String = "自然直接",
     val recentFocus: String = "暂无",
+    val personality: String = "待观察",
+    val customTags: String = "暂无",
     val updatedAt: Long = System.currentTimeMillis(),
     val auditTrail: List<ProfileAuditEntry> = emptyList()
 )

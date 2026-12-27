@@ -58,6 +58,8 @@ data class ApiConfig(
     val quietHoursEnabled: Boolean = true,
     val quietStartHour: Int = 23,
     val quietEndHour: Int = 7,
+    val quietBypassWhenScreenOn: Boolean = true,
+    val dailyBudgetCny: Double = 2.0,
     val trustedActionKeys: Set<String> = emptySet(),
     val visionBaseUrl: String = "",
     val visionApiKey: String = "",

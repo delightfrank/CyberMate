@@ -96,6 +96,7 @@ class CyberMateApp : Application() {
             automationRepository.markExpiredIfPast(expiredId)
             memoryRepository.expireMemoriesForRule(expiredId, ruleName)
         }
+        memoryRepository.reconcileWithActiveRules(automationRepository.rules.value)
     }
 
     fun clearAllLocalData() {

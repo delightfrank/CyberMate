@@ -67,13 +67,18 @@ fun AutomationScreen(
     onCreateRule: (String, TriggerType, String, String, Int, Boolean, Int) -> Unit,
     onRunPreflight: () -> PreflightReport,
     detectConflicts: (AutomationRule) -> List<AutomationRule> = { emptyList() },
+    onArchiveRule: (String, Boolean) -> Unit = { _, _ -> },
+    onArchiveAllDisabled: () -> Int = { 0 },
     onClearNotifications: () -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    var showArchived by remember { mutableStateOf(false) }
     var latestReport by remember { mutableStateOf<PreflightReport?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
     val colors = AppTheme.colors
     val timeSdf = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    val visibleRules = rules.filterNot { it.archived }
+    val archivedRules = rules.filter { it.archived }
 
     Scaffold(
         containerColor = colors.bg,
@@ -123,12 +128,32 @@ fun AutomationScreen(
                         }
                         latestReport?.let { report ->
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (report.channelHealthSummary.isNotBlank()) {
+                                    Text(report.channelHealthSummary, fontSize = 11.sp, color = colors.textPrimary)
+                                }
+                                if (report.taskReadinessSummary.isNotBlank()) {
+                                    Text(report.taskReadinessSummary, fontSize = 11.sp, color = colors.amber)
+                                }
                                 report.items.forEach { item ->
                                     Text(
                                         text = "${if (item.passed) "✅" else "❌"} ${item.name}：${item.detail}",
                                         fontSize = 11.sp,
                                         color = if (item.passed) colors.green else colors.red
                                     )
+                                }
+                            }
+                        }
+                        val disabledCount = visibleRules.count { !it.enabled }
+                        if (disabledCount > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = {
+                                    val cnt = onArchiveAllDisabled()
+                                    actionFeedback = "已归档 $cnt 条停用规则，清单仅保留待执行任务"
+                                }) {
+                                    Text("归档全部停用规则 ($disabledCount)", fontSize = 11.sp, color = colors.textSecondary)
                                 }
                             }
                         }
@@ -139,7 +164,7 @@ fun AutomationScreen(
                 }
             }
 
-            items(rules, key = { it.id }) { rule ->
+            items(visibleRules, key = { it.id }) { rule ->
                 val conflicts = detectConflicts(rule)
                 Card(
                     colors = CardDefaults.cardColors(containerColor = colors.surface),
@@ -211,8 +236,67 @@ fun AutomationScreen(
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = colors.green)
                                 Text("立即试跑一次", fontSize = 12.sp, color = colors.green)
                             }
+                            if (!rule.enabled) {
+                                TextButton(onClick = {
+                                    onArchiveRule(rule.id, true)
+                                    actionFeedback = "已归档「${rule.name}」"
+                                }) {
+                                    Text("归档", fontSize = 12.sp, color = colors.textSecondary)
+                                }
+                            }
                             IconButton(onClick = { onDelete(rule.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除", tint = colors.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (archivedRules.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "已归档历史规则 (${archivedRules.size})",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary
+                        )
+                        TextButton(onClick = { showArchived = !showArchived }) {
+                            Text(if (showArchived) "收起" else "展开查看", fontSize = 12.sp, color = colors.cyan)
+                        }
+                    }
+                }
+                if (showArchived) {
+                    items(archivedRules, key = { "arch_${it.id}" }) { archRule ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = colors.surface),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(archRule.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                                    Text(
+                                        "${archRule.triggerType.label} ${archRule.triggerValue} · ${archRule.lastResult?.take(36) ?: "已执行"}",
+                                        fontSize = 11.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                TextButton(onClick = { onArchiveRule(archRule.id, false) }) {
+                                    Text("恢复", fontSize = 12.sp, color = colors.cyan)
+                                }
+                                IconButton(onClick = { onDelete(archRule.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = colors.textSecondary)
+                                }
                             }
                         }
                     }

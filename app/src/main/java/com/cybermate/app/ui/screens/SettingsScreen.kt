@@ -98,6 +98,7 @@ fun SettingsScreen(
     var allowAgentReadClipboard by remember(config) { mutableStateOf(config.allowAgentReadClipboard) }
     var allowAgentReadNotifications by remember(config) { mutableStateOf(config.allowAgentReadNotifications) }
     var ttsAutoSpeak by remember(config) { mutableStateOf(config.ttsAutoSpeak) }
+    var dailyBudgetInput by remember(config) { mutableStateOf(config.dailyBudgetCny.toString()) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
     fun currentEditedConfig(): ApiConfig = config.copy(
@@ -117,7 +118,8 @@ fun SettingsScreen(
         ttsAutoSpeak = ttsAutoSpeak,
         visionBaseUrl = visionBaseUrl,
         visionApiKey = visionApiKey,
-        visionModelName = visionModelName
+        visionModelName = visionModelName,
+        dailyBudgetCny = dailyBudgetInput.toDoubleOrNull()?.coerceIn(0.1, 100.0) ?: config.dailyBudgetCny
     )
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -571,6 +573,24 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                     color = colors.textSecondary
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = dailyBudgetInput,
+                        onValueChange = { dailyBudgetInput = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("每日预算提醒阈值 (¥)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        shape = RoundedCornerShape(10.dp),
+                        onClick = { onSaveConfig(currentEditedConfig()) }
+                    ) { Text("应用", fontSize = 12.sp) }
+                }
                 Text(
                     text = "说明：费用按主流公开单价粗估，实际账单以模型服务商控制台为准。",
                     fontSize = 11.sp,
