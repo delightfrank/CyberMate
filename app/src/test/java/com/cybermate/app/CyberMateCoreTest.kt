@@ -14,10 +14,12 @@ import com.cybermate.app.data.AutomationRepository
 import com.cybermate.app.data.ChatRepository
 import com.cybermate.app.data.EvolutionRepository
 import com.cybermate.app.data.MemoryRepository
+import com.cybermate.app.data.NotificationDispatchResult
 import com.cybermate.app.data.PetRepository
 import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.data.UsageRepository
+import com.cybermate.app.data.UsageStats
 import com.cybermate.app.model.ApiConfig
 import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.AutomationRule
@@ -177,7 +179,14 @@ class CyberMateCoreTest {
 
         val formatted = ActionSafetyGuard.formatScreenNodes("com.example.demo", deduped)
         assertTrue(formatted.contains("com.example.demo"))
-        assertTrue(formatted.contains("#1 [可点|可输入|EditText] \"搜索框\" (id=search_et) @(540,220)"))
+        assertTrue(formatted.contains("#1[点|输] \"搜索框\" (540,220)"))
+        assertFalse(formatted.contains("(id=search_et)")) // resourceId omitted when text label exists
+
+        val iconFormatted = ActionSafetyGuard.formatScreenNodes(
+            "com.example.demo",
+            listOf(ScreenNodeInfo(index = 1, text = "", contentDesc = "", resourceId = "btn_back", shortClass = "ImageButton", clickable = true, editable = false, centerX = 60, centerY = 100))
+        )
+        assertTrue(iconFormatted.contains("(id=btn_back)")) // resourceId kept for icon-only buttons
 
         val fp1 = ActionSafetyGuard.computeScreenFingerprint("com.example.demo", deduped)
         assertTrue(fp1.startsWith("com.example.demo#1#"))
@@ -1326,5 +1335,169 @@ class CyberMateCoreTest {
         assertNull(ToolRegistry.extractCityFromFrequentPlaces("暂无"))
         assertEquals("上海", ToolRegistry.extractCityFromFrequentPlaces("上海, 家里"))
         assertEquals("杭州", ToolRegistry.extractCityFromFrequentPlaces("常驻杭州"))
+    }
+
+    @Test
+    fun memoryRepository_addMemoryWithReceiptReportsCreateAndMergeDetails() {
+        val tempDir = File.createTempFile("mem_receipt_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val repo = MemoryRepository(tempDir)
+        val created = repo.addMemoryWithReceipt(
+            content = "用户MBTI是ENTP",
+            category = MemoryCategory.FACT,
+            reason = "自我介绍"
+        )
+        assertFalse(created.merged)
+        assertNull(created.mergedFromId)
+        assertTrue(created.item.id.startsWith("mem_"))
+
+        val merged = repo.addMemoryWithReceipt(
+            content = "博士MBTI性格是ENTP，偏好开放探讨",
+            category = MemoryCategory.FACT,
+            reason = "补充细节"
+        )
+        assertTrue(merged.merged)
+        assertEquals(created.item.id, merged.mergedFromId)
+        assertEquals("用户MBTI是ENTP", merged.previousContent)
+        assertEquals(1, repo.memories.value.size)
+        assertTrue(merged.item.reason.contains("自我介绍"))
+        assertTrue(merged.item.reason.contains("补充细节"))
+    }
+
+    @Test
+    fun deviceStatusHelper_notificationReceiptIncludesDeliveredSuppressedReason() {
+        val suppressedRes = NotificationDispatchResult(
+            delivered = false,
+            suppressed = true,
+            reason = "quiet_hours_asleep",
+            message = "处于安静免打扰时段 (23:00-07:00) 且屏幕已休眠，已静默记录未弹出通知：早报"
+        )
+        val receipt = suppressedRes.toToolReceipt()
+        assertTrue(receipt.contains("delivered=false"))
+        assertTrue(receipt.contains("suppressed=true"))
+        assertTrue(receipt.contains("reason=quiet_hours_asleep"))
+
+        val sentRes = NotificationDispatchResult(
+            delivered = true,
+            suppressed = false,
+            reason = "delivered",
+            message = "已发送系统通知：提醒 - 出门"
+        )
+        val sentReceipt = sentRes.toToolReceipt()
+        assertTrue(sentReceipt.contains("delivered=true"))
+        assertTrue(sentReceipt.contains("suppressed=false"))
+        assertTrue(sentReceipt.contains("reason=delivered"))
+    }
+
+    @Test
+    fun usageAndBudget_rolloverSnapshotHardFuseAndCompactSkillsIndex() {
+        val stale = UsageStats(
+            todayDate = "2020-01-01",
+            todayRequests = 120,
+            todayPromptTokens = 500_000L,
+            todayCompletionTokens = 10_000L,
+            totalRequests = 120,
+            totalPromptTokens = 500_000L,
+            totalCompletionTokens = 10_000L
+        )
+        val todayRolled = UsageRepository.snapshotForToday(stale)
+        assertEquals(0, todayRolled.todayRequests)
+        assertEquals(0L, todayRolled.todayTotalTokens)
+        assertEquals(120, todayRolled.totalRequests)
+        assertEquals("2.76", UsageRepository.formatCny(2.7636))
+        assertEquals("0.0054", UsageRepository.formatCny(0.0054))
+
+        val fuseOffCfg = ApiConfig(dailyBudgetCny = 2.0, hardBudgetFuseEnabled = false)
+        assertFalse(AgentEngine.isHardBudgetFuseTripped(fuseOffCfg, 2.76))
+        val fuseOnCfg = ApiConfig(dailyBudgetCny = 2.0, hardBudgetFuseEnabled = true)
+        assertFalse(AgentEngine.isHardBudgetFuseTripped(fuseOnCfg, 1.99))
+        assertTrue(AgentEngine.isHardBudgetFuseTripped(fuseOnCfg, 2.0))
+
+        val tempDir = File.createTempFile("compact_skill_idx", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val skillRepo = SkillRepository(File(tempDir, "skills.json"))
+        val compactIndex = skillRepo.buildCompactSkillsIndex()
+        assertTrue(compactIndex.contains("skill_weather_wttr:城市实时天气速查(city)"))
+        assertTrue(compactIndex.contains("skill_tactful_reply:高情商回复润色(draft,tone)"))
+        assertTrue(compactIndex.contains("skill_image_extract:截图与图片信息提取(target)"))
+    }
+
+    @Test
+    fun actionSafetyGuard_compactScreenFormatPrioritizesInteractiveNodes() {
+        val nodes = (1..15).map { idx ->
+            ScreenNodeInfo(
+                index = idx,
+                text = "静态标签$idx",
+                contentDesc = "",
+                resourceId = "tv_$idx",
+                shortClass = "TextView",
+                clickable = false,
+                editable = false,
+                centerX = 100,
+                centerY = idx * 100
+            )
+        } + listOf(
+            ScreenNodeInfo(
+                index = 16,
+                text = "立即提交",
+                contentDesc = "",
+                resourceId = "btn_submit",
+                shortClass = "Button",
+                clickable = true,
+                editable = false,
+                centerX = 540,
+                centerY = 1800
+            )
+        )
+        val trimmed = ActionSafetyGuard.formatScreenNodes("com.demo", nodes, maxItems = 5)
+        assertTrue(trimmed.contains("#16[点] \"立即提交\" (540,1800)"))
+        assertTrue(trimmed.contains("控件 5/16"))
+    }
+
+    @Test
+    fun automationRepository_inFlightOneShotDoesNotPrematurelyExpireMemory() {
+        val tempDir = File.createTempFile("inflight_oneshot_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val autoRepo = AutomationRepository(tempDir)
+        val memRepo = MemoryRepository(tempDir)
+        autoRepo.onRulesChanged = { rules -> memRepo.reconcileWithActiveRules(rules) }
+
+        val rule = autoRepo.addRule(
+            AutomationRule(
+                id = "r_inflight",
+                name = "一次性重试叫醒",
+                triggerType = TriggerType.ONE_SHOT_TIME,
+                triggerValue = "2026-12-28 08:30",
+                actionPrompt = "提醒",
+                maxRetries = 2
+            )
+        )
+        memRepo.addMemory("已设 12-28 08:30 提醒", MemoryCategory.EVENT, relatedRuleId = rule.id)
+
+        // Entering execution disables ONE_SHOT_TIME transiently without cascading expiry yet
+        val begun = autoRepo.tryBeginExecution(rule.id, isTestRun = false)
+        assertNotNull(begun)
+        assertFalse(memRepo.memories.value.first().isExpired())
+
+        // If execution fails within retry budget, rule stays enabled for retry & memory remains active
+        val outcome = autoRepo.recordFailureWithRetryPolicy(rule.id, rule.name, "网络超时")
+        assertTrue(outcome.shouldRetry)
+        assertFalse(outcome.autoDisabled)
+        assertTrue(autoRepo.getRule(rule.id)?.enabled == true)
+        assertFalse(memRepo.memories.value.first().isExpired())
+        autoRepo.finishExecution(rule.id)
+
+        // Once final execution succeeds & disables rule, memory cascades to expired
+        autoRepo.recordExecution(rule.id, rule.name, success = true, summary = "已送达")
+        assertTrue(memRepo.memories.value.first().isExpired())
     }
 }

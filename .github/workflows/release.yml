@@ -48,7 +48,7 @@ jobs:
           files: CyberMate-${{ github.ref_name }}.apk
           generate_release_notes: true
       - name: Sync Tag, Release & APK to Gitee
-        timeout-minutes: 18
+        timeout-minutes: 10
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
@@ -129,8 +129,8 @@ jobs:
                   print(f"Attempting to upload {apk_file} ({apk_mb:.2f} MB) to Gitee Release (attempt {attempt}/2)...", flush=True)
                   res = subprocess.run([
                       "curl", "-A", "Mozilla/5.0", "--http1.1", "-H", "Expect:",
-                      "--connect-timeout", "25", "--max-time", "540",
-                      "--keepalive-time", "20", "--speed-limit", "1024", "--speed-time", "60",
+                      "--connect-timeout", "25", "--max-time", "150",
+                      "--keepalive-time", "20", "--speed-limit", "1024", "--speed-time", "45",
                       "-fsS", "-w", "\nHTTP %{http_code} | uploaded=%{size_upload}B | speed=%{speed_upload}B/s | time=%{time_total}s\n",
                       "-X", "POST",
                       f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/{release_id}/attach_files",

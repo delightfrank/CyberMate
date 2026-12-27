@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
 
@@ -92,23 +93,93 @@ object AttachmentHelper {
         return sampleSize
     }
 
+    fun isSafeImageSize(file: File): Boolean = file.exists() && file.length() > 0L
+
+    private fun copyUriToTempFile(context: Context, uri: Uri): File {
+        val resolver = context.contentResolver
+        val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val tmpFile = File(dir, "tmp_${UUID.randomUUID().toString().take(8)}.img")
+        var copied = false
+
+        fun tryWriteFromStream(inp: java.io.InputStream?): Boolean {
+            if (inp == null) return false
+            inp.use { src ->
+                FileOutputStream(tmpFile).use { dst ->
+                    src.copyTo(dst)
+                }
+            }
+            return isSafeImageSize(tmpFile)
+        }
+
+        // Strategy 1: Open typed image asset (supports Android 11+ PhotoPicker & HEIC auto-transcode)
+        runCatching {
+            copied = resolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.use { afd ->
+                tryWriteFromStream(afd.createInputStream())
+            } == true
+        }
+
+        // Strategy 2: Standard contentResolver InputStream
+        if (!copied) {
+            runCatching {
+                copied = resolver.openInputStream(uri)?.let { tryWriteFromStream(it) } == true
+            }
+        }
+
+        // Strategy 3: Raw FileDescriptor fallback
+        if (!copied) {
+            runCatching {
+                copied = resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).let { tryWriteFromStream(it) }
+                } == true
+            }
+        }
+
+        if (!copied || !isSafeImageSize(tmpFile)) {
+            tmpFile.delete()
+            throw IllegalStateException("图片内容为空或尚未从云相册下载到本地 (scheme=${uri.scheme})")
+        }
+        return tmpFile
+    }
+
+    private fun decodeLocalImageFile(tmpFile: File, maxDim: Int): Bitmap {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedByDecoder = runCatching {
+                val source = ImageDecoder.createSource(tmpFile)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val (tw, th) = computeScaledDimensions(info.size.width, info.size.height, maxDim)
+                    if (tw > 0 && th > 0 && (tw != info.size.width || th != info.size.height)) {
+                        decoder.setTargetSize(tw, th)
+                    }
+                }
+            }.getOrNull()
+            if (decodedByDecoder != null) return decodedByDecoder
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(tmpFile.absolutePath, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) {
+            throw IllegalStateException("无法解析本地图片尺寸或格式不受支持")
+        }
+        val sampleSize = computeSampleSize(rawW, rawH, maxDim)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(tmpFile.absolutePath, decodeOpts)
+            ?: throw IllegalStateException("图片解码返回空 (${rawW}x${rawH})")
+    }
+
     suspend fun prepareImage(context: Context, uri: Uri, maxDim: Int = 2048): Result<PreparedImage> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val resolver = context.contentResolver
-                val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    runCatching {
-                        val source = ImageDecoder.createSource(resolver, uri)
-                        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                            val (tw, th) = computeScaledDimensions(info.size.width, info.size.height, maxDim)
-                            if (tw > 0 && th > 0 && (tw != info.size.width || th != info.size.height)) {
-                                decoder.setTargetSize(tw, th)
-                            }
-                        }
-                    }.getOrElse { decodeBitmapFallback(context, uri, maxDim) }
-                } else {
-                    decodeBitmapFallback(context, uri, maxDim)
+                val tmpFile = copyUriToTempFile(context, uri)
+                val decoded = try {
+                    decodeLocalImageFile(tmpFile, maxDim)
+                } finally {
+                    tmpFile.delete()
                 }
 
                 val ocrBitmap = try {
@@ -163,38 +234,6 @@ object AttachmentHelper {
                 throw IllegalStateException("无法读取所选图片（$detail）", err)
             }
         }
-
-    private fun decodeBitmapFallback(context: Context, uri: Uri, maxDim: Int): Bitmap {
-        val resolver = context.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        // 注意：BitmapFactory.decodeStream 在 inJustDecodeBounds=true 时按设计始终返回 null，绝不能把 null 当作打开失败！
-        val streamOpened = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-            true
-        } ?: false
-        if (!streamOpened || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, bounds)
-            }
-        }
-
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
-        if (rawW <= 0 || rawH <= 0) {
-            throw IllegalStateException("无法解析图片尺寸或格式不支持 (scheme=${uri.scheme})")
-        }
-
-        val sampleSize = computeSampleSize(rawW, rawH, maxDim)
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        return resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: resolver.openFileDescriptor(uri, "r")?.use { pfd ->
-            BitmapFactory.decodeFileDescriptor(pfd.fileDescriptor, null, decodeOpts)
-        } ?: throw IllegalStateException("图片内容流解码返回空")
-    }
 
     suspend fun readTextFile(context: Context, uri: Uri, maxChars: Int = 12000): Result<PreparedFile> =
         withContext(Dispatchers.IO) {
