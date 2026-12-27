@@ -32,13 +32,18 @@ object AttachmentHelper {
         val lower = modelName.trim().lowercase()
         if (lower.isEmpty()) return false
         val visionMarkers = listOf(
-            "vl", "vision", "4o", "4.1", "4.5", "gemini",
+            "vl", "vision", "4v", "4.1v", "4o", "4.1", "4.5", "gemini",
             "claude-3", "claude-sonnet-4", "claude-opus-4",
             "omni", "qvq", "pixtral", "grok-2-vision",
-            "glm-4v", "glm-4.1v", "minicpm-v", "internvl", "step-1v"
+            "glm-4v", "glm-4.1v", "minicpm-v", "internvl", "step-1v", "ocr"
         )
         if (visionMarkers.any { lower.contains(it) }) return false
-        val textOnlyMarkers = listOf("deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1", "qwen-plus", "qwen-turbo", "qwen-max")
+        val textOnlyMarkers = listOf(
+            "deepseek", "moonshot", "kimi", "glm-4-flash", "glm-4-air", "glm-4-plus",
+            "glm-4-long", "doubao", "ernie", "hunyuan", "baichuan", "yi-",
+            "qwen-plus", "qwen-turbo", "qwen-max", "qwen-long", "qwen2.5-", "qwen3-",
+            "llama", "mistral"
+        )
         return textOnlyMarkers.any { lower.contains(it) }
     }
 
@@ -68,7 +73,7 @@ object AttachmentHelper {
         return photoFile to uri
     }
 
-    suspend fun prepareImage(context: Context, uri: Uri, maxDim: Int = 1024): Result<PreparedImage> =
+    suspend fun prepareImage(context: Context, uri: Uri, maxDim: Int = 2048): Result<PreparedImage> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val resolver = context.contentResolver
@@ -90,7 +95,7 @@ object AttachmentHelper {
                 } ?: throw IllegalStateException("图片解码失败")
 
                 val longest = maxOf(sampled.width, sampled.height)
-                val scaled = if (longest > maxDim) {
+                val ocrBitmap = if (longest > maxDim) {
                     val ratio = maxDim.toFloat() / longest.toFloat()
                     val newW = (sampled.width * ratio).toInt().coerceAtLeast(1)
                     val newH = (sampled.height * ratio).toInt().coerceAtLeast(1)
@@ -101,14 +106,34 @@ object AttachmentHelper {
                     sampled
                 }
 
-                val baos = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-                scaled.recycle()
-                val bytes = baos.toByteArray()
-
+                // 保存高分辨率本地文件供离线中文 OCR 精准识别小字号截屏
                 val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
                 val outFile = File(dir, "img_${UUID.randomUUID().toString().take(8)}.jpg")
-                FileOutputStream(outFile).use { it.write(bytes) }
+                FileOutputStream(outFile).use { out ->
+                    ocrBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                }
+
+                // 单独缩放为 <=1024px 生成 dataUrl，控制多模态请求耗时与流量
+                val apiMaxDim = 1024
+                val apiLongest = maxOf(ocrBitmap.width, ocrBitmap.height)
+                val apiBitmap = if (apiLongest > apiMaxDim) {
+                    val r = apiMaxDim.toFloat() / apiLongest.toFloat()
+                    Bitmap.createScaledBitmap(
+                        ocrBitmap,
+                        (ocrBitmap.width * r).toInt().coerceAtLeast(1),
+                        (ocrBitmap.height * r).toInt().coerceAtLeast(1),
+                        true
+                    ).also {
+                        if (it !== ocrBitmap) ocrBitmap.recycle()
+                    }
+                } else {
+                    ocrBitmap
+                }
+
+                val baos = ByteArrayOutputStream()
+                apiBitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+                apiBitmap.recycle()
+                val bytes = baos.toByteArray()
 
                 val displayName = queryDisplayName(context, uri) ?: outFile.name
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)

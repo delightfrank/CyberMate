@@ -18,7 +18,9 @@ import com.cybermate.app.data.PlanRepository
 import com.cybermate.app.data.SkillRepository
 import com.cybermate.app.data.UsageRepository
 import com.cybermate.app.model.ApiConfig
+import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.AutomationRule
+import com.cybermate.app.model.ChatAttachment
 import com.cybermate.app.model.ChatMessage
 import com.cybermate.app.model.EvolutionLesson
 import com.cybermate.app.model.LessonCategory
@@ -879,5 +881,67 @@ class CyberMateCoreTest {
         // GPT-4o primary model -> resolves directly to primary config
         val gpt4o = ApiConfig(baseUrl = "https://api.openai.com/v1", apiKey = "sk-oa", modelName = "gpt-4o-mini")
         assertEquals("gpt-4o-mini", AttachmentHelper.resolveVisionApiConfig(gpt4o)?.modelName)
+    }
+
+    @Test
+    fun attachmentHelper_expandedTextOnlyModelDetection() {
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("deepseek-v3-250324"))
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("kimi-k2"))
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("glm-4-flash"))
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("doubao-pro-32k"))
+        assertTrue(AttachmentHelper.isLikelyTextOnlyModel("Qwen/Qwen2.5-72B-Instruct"))
+        assertFalse(AttachmentHelper.isLikelyTextOnlyModel("glm-4v-flash"))
+        assertFalse(AttachmentHelper.isLikelyTextOnlyModel("Qwen/Qwen2.5-VL-72B-Instruct"))
+        assertFalse(AttachmentHelper.isLikelyTextOnlyModel("gpt-4o"))
+        assertFalse(AttachmentHelper.isLikelyTextOnlyModel("gemini-2.5-flash"))
+    }
+
+    @Test
+    fun chatRepository_updatesAttachmentPreviewAndListsRecentImages() {
+        val tempDir = File.createTempFile("chat_attach_test", "").apply {
+            delete()
+            mkdirs()
+            deleteOnExit()
+        }
+        val sessionsFile = File(tempDir, "chat_sessions.json").apply { deleteOnExit() }
+        val repo = ChatRepository(sessionsFile)
+        val userMsg = ChatMessage(
+            id = "u1",
+            role = "user",
+            content = "看下这两张图",
+            attachments = listOf(
+                ChatAttachment(AttachmentKind.IMAGE, "first.jpg", localPath = "/tmp/first.jpg"),
+                ChatAttachment(AttachmentKind.IMAGE, "second.jpg", localPath = "/tmp/second.jpg")
+            )
+        )
+        repo.append(userMsg)
+        repo.updateMessageAttachments(
+            "u1",
+            listOf(
+                ChatAttachment(AttachmentKind.IMAGE, "first.jpg", previewText = "OCR_FIRST", localPath = "/tmp/first.jpg"),
+                ChatAttachment(AttachmentKind.IMAGE, "second.jpg", previewText = "OCR_SECOND", localPath = "/tmp/second.jpg")
+            )
+        )
+
+        val reloaded = ChatRepository(sessionsFile)
+        val recentImgs = reloaded.findRecentImageAttachments()
+        assertEquals(2, recentImgs.size)
+        assertEquals("second.jpg", recentImgs.first().name)
+        assertEquals("OCR_SECOND", recentImgs.first().previewText)
+        assertEquals("OCR_FIRST", recentImgs[1].previewText)
+    }
+
+    @Test
+    fun localVisionHelper_surfacesOcrErrorTransparently() {
+        val errResult = LocalVisionResult(
+            fullText = "",
+            lines = emptyList(),
+            qrCodes = emptyList(),
+            imageWidth = 1080,
+            imageHeight = 2400,
+            ocrError = "模型加载失败"
+        )
+        val summary = LocalVisionHelper.formatVisionSummary(errResult, includeCoords = false, maskSensitive = true)
+        assertTrue(summary.contains("【本地离线 OCR 异常】模型加载失败"))
     }
 }

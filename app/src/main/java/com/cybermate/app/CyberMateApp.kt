@@ -62,6 +62,7 @@ class CyberMateApp : Application() {
             petRepository = petRepository,
             automationRepository = automationRepository,
             notificationRepository = notificationRepository,
+            chatRepository = chatRepository,
             skillRepository = skillRepository,
             evolutionRepository = evolutionRepository,
             planRepository = planRepository,
