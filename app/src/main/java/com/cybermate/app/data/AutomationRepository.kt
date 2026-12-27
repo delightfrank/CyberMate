@@ -1,6 +1,7 @@
 package com.cybermate.app.data
 
 import android.content.Context
+import com.cybermate.app.automation.AutomationScheduler
 import com.cybermate.app.model.AutomationRule
 import com.cybermate.app.model.ExecutionLog
 import com.cybermate.app.model.TriggerType
@@ -11,6 +12,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+import kotlin.math.abs
+
+data class FailureOutcome(
+    val shouldRetry: Boolean,
+    val retryDelayMinutes: Int,
+    val autoDisabled: Boolean,
+    val attemptNumber: Int,
+    val maxRetries: Int
+)
 
 class AutomationRepository(private val fileDir: File) {
     constructor(context: Context) : this(context.filesDir)
@@ -131,6 +141,36 @@ class AutomationRepository(private val fileDir: File) {
         return filtered.take(limit.coerceIn(1, 50))
     }
 
+    fun detectConflicts(candidate: AutomationRule, ignoreRuleId: String? = null): List<AutomationRule> {
+        return _rules.value.filter { existing ->
+            if (!existing.enabled) return@filter false
+            if (ignoreRuleId != null && existing.id == ignoreRuleId) return@filter false
+            if (existing.name.equals(candidate.name, ignoreCase = true)) return@filter true
+
+            when {
+                (existing.triggerType == TriggerType.DAILY_TIME || existing.triggerType == TriggerType.ONE_SHOT_TIME) &&
+                    (candidate.triggerType == TriggerType.DAILY_TIME || candidate.triggerType == TriggerType.ONE_SHOT_TIME) -> {
+                    val t1 = if (existing.triggerType == TriggerType.DAILY_TIME) {
+                        AutomationScheduler.computeNextDailyTriggerMillis(existing.triggerValue)
+                    } else {
+                        AutomationScheduler.computeOneShotTriggerMillis(existing.triggerValue)
+                    }
+                    val t2 = if (candidate.triggerType == TriggerType.DAILY_TIME) {
+                        AutomationScheduler.computeNextDailyTriggerMillis(candidate.triggerValue)
+                    } else {
+                        AutomationScheduler.computeOneShotTriggerMillis(candidate.triggerValue)
+                    }
+                    abs(t1 - t2) <= 5 * 60_000L
+                }
+                existing.triggerType == TriggerType.NOTIFICATION_RECEIVED &&
+                    candidate.triggerType == TriggerType.NOTIFICATION_RECEIVED -> {
+                    existing.triggerValue.trim().equals(candidate.triggerValue.trim(), ignoreCase = true)
+                }
+                else -> false
+            }
+        }
+    }
+
     @Synchronized
     fun recordExecution(ruleId: String, ruleName: String, success: Boolean, summary: String): Boolean {
         val now = System.currentTimeMillis()
@@ -156,6 +196,7 @@ class AutomationRepository(private val fileDir: File) {
                 }
                 rule.copy(
                     runCount = nextCount,
+                    consecutiveFailures = if (success) 0 else rule.consecutiveFailures + 1,
                     enabled = if (shouldDisable) false else rule.enabled,
                     lastRunAt = now,
                     lastResult = summary.take(120)
@@ -178,5 +219,70 @@ class AutomationRepository(private val fileDir: File) {
         _logs.value = updatedLogs
         persistLogs(updatedLogs)
         return autoDisabled
+    }
+
+    @Synchronized
+    fun recordFailureWithRetryPolicy(
+        ruleId: String,
+        ruleName: String,
+        errorSummary: String
+    ): FailureOutcome {
+        val now = System.currentTimeMillis()
+        var outcome = FailureOutcome(
+            shouldRetry = false,
+            retryDelayMinutes = 5,
+            autoDisabled = false,
+            attemptNumber = 1,
+            maxRetries = 0
+        )
+
+        val updatedRules = _rules.value.map { rule ->
+            if (rule.id != ruleId) {
+                rule
+            } else {
+                val failures = rule.consecutiveFailures + 1
+                val maxR = rule.maxRetries.coerceAtLeast(0)
+                val shouldRetry = failures <= maxR
+                val autoDisable = !shouldRetry
+                outcome = FailureOutcome(
+                    shouldRetry = shouldRetry,
+                    retryDelayMinutes = rule.retryDelayMinutes.coerceIn(1, 60),
+                    autoDisabled = autoDisable,
+                    attemptNumber = failures,
+                    maxRetries = maxR
+                )
+                val statusNote = if (shouldRetry) {
+                    "第 $failures/${maxR + 1} 次失败，将在 ${outcome.retryDelayMinutes} 分钟后重试"
+                } else {
+                    "连续失败 $failures 次超过重试上限，已自动停用"
+                }
+                rule.copy(
+                    consecutiveFailures = failures,
+                    enabled = if (autoDisable) false else rule.enabled,
+                    lastRunAt = now,
+                    lastResult = "❌ $statusNote：$errorSummary".take(120)
+                )
+            }
+        }
+        _rules.value = updatedRules
+        persistRules(updatedRules)
+
+        val logSummary = if (outcome.shouldRetry) {
+            "$errorSummary [将在 ${outcome.retryDelayMinutes} 分钟后进行第 ${outcome.attemptNumber}/${outcome.maxRetries} 次失败重试]"
+        } else {
+            "$errorSummary [连续失败达到上限 (${outcome.maxRetries}次重试均失败)，规则已自动停用]"
+        }
+        val log = ExecutionLog(
+            id = UUID.randomUUID().toString(),
+            ruleId = ruleId,
+            ruleName = ruleName,
+            timestamp = now,
+            success = false,
+            summary = logSummary
+        )
+        val updatedLogs = (listOf(log) + _logs.value).take(60)
+        _logs.value = updatedLogs
+        persistLogs(updatedLogs)
+        return outcome
     }
 }

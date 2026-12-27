@@ -25,9 +25,15 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.cybermate.app.MainActivity
 import com.cybermate.app.R
+import com.cybermate.app.security.QuietHoursGuard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+data class NotificationDispatchResult(
+    val delivered: Boolean,
+    val message: String
+)
 
 data class DeviceSnapshot(
     val batteryPct: Int,
@@ -207,15 +213,37 @@ class DeviceStatusHelper(private val context: Context) {
         }
     }
 
-    fun sendNotification(title: String, body: String) {
+    fun sendNotification(
+        title: String,
+        body: String,
+        quietEnabled: Boolean = false,
+        quietStart: Int = 23,
+        quietEnd: Int = 7,
+        bypassQuietHours: Boolean = false
+    ): NotificationDispatchResult {
+        if (quietEnabled && !bypassQuietHours &&
+            QuietHoursGuard.isInQuietHours(startHour = quietStart, endHour = quietEnd)
+        ) {
+            val range = QuietHoursGuard.formatQuietRange(quietStart, quietEnd)
+            return NotificationDispatchResult(
+                delivered = false,
+                message = "处于安静免打扰时段 ($range)，已静默记录未弹出通知：$title"
+            )
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return NotificationDispatchResult(
+                delivered = false,
+                message = "发送通知失败：缺少系统 POST_NOTIFICATIONS 通知权限，请前往「权限中心」开启。"
+            )
         }
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-            return
+            return NotificationDispatchResult(
+                delivered = false,
+                message = "发送通知失败：系统层面已关闭 CyberMate 通知总开关，请前往「权限中心」开启。"
+            )
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channelId = "cybermate_agent_channel"
@@ -247,8 +275,11 @@ class DeviceStatusHelper(private val context: Context) {
             .setAutoCancel(true)
             .build()
 
-        runCatching {
+        return runCatching {
             nm.notify((System.currentTimeMillis() % 100000).toInt(), notification)
+            NotificationDispatchResult(true, "已发送系统通知：$title - $body")
+        }.getOrElse { err ->
+            NotificationDispatchResult(false, "发送系统通知失败：${err.message}")
         }
     }
 }

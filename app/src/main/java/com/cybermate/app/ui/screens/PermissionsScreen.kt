@@ -32,10 +32,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,13 +56,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PermissionItemStatus
+import com.cybermate.app.model.ApiConfig
+import com.cybermate.app.security.QuietHoursGuard
 import com.cybermate.app.ui.theme.AppTheme
 
 @Composable
-fun PermissionsScreen() {
+fun PermissionsScreen(
+    config: ApiConfig = ApiConfig(),
+    onUpdateConfig: (ApiConfig) -> Unit = {},
+    onRemoveTrustedAction: (String) -> Unit = {}
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = AppTheme.colors
+    var subTab by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -91,13 +103,35 @@ fun PermissionsScreen() {
     val grantedCount = items.count { it.isGranted }
     val progress = if (items.isEmpty()) 1f else grantedCount.toFloat() / items.size
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        TabRow(
+            selectedTabIndex = subTab,
+            containerColor = colors.surface,
+            contentColor = colors.textPrimary
+        ) {
+            Tab(
+                selected = subTab == 0,
+                onClick = { subTab = 0 },
+                text = { Text("系统权限 ($grantedCount/${items.size})", fontSize = 13.sp) }
+            )
+            Tab(
+                selected = subTab == 1,
+                onClick = { subTab = 1 },
+                text = { Text("隐私分项授权", fontSize = 13.sp) }
+            )
+        }
+
+        if (subTab == 0) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = colors.surface),
@@ -199,6 +233,149 @@ fun PermissionsScreen() {
             }
             Spacer(Modifier.height(16.dp))
         }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("隐私分项数据授权", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                            Text("按需单独开启或切断 Agent 读取对应数据源，关闭后工具层立即拦截。", fontSize = 12.sp, color = colors.textSecondary)
+                            PrivacyAuthSwitch(
+                                title = "通知读取权限",
+                                desc = "允许 Agent 查询系统通知摘要（快递取件码、账单）",
+                                checked = config.allowAgentReadNotifications,
+                                onCheckedChange = { onUpdateConfig(config.copy(allowAgentReadNotifications = it)) }
+                            )
+                            PrivacyAuthSwitch(
+                                title = "剪贴板读取权限",
+                                desc = "允许 Agent 读取当前粘贴板内容",
+                                checked = config.allowAgentReadClipboard,
+                                onCheckedChange = { onUpdateConfig(config.copy(allowAgentReadClipboard = it)) }
+                            )
+                            PrivacyAuthSwitch(
+                                title = "屏幕读屏与操控权限",
+                                desc = "允许 Agent 读取非敏感界面并执行模拟点击/输入",
+                                checked = config.allowAgentReadScreen,
+                                onCheckedChange = { onUpdateConfig(config.copy(allowAgentReadScreen = it)) }
+                            )
+                            PrivacyAuthSwitch(
+                                title = "出站敏感信息自动脱敏",
+                                desc = "发往大模型前自动打码手机号、身份证、银行卡与验证码",
+                                checked = config.privacyMaskEnabled,
+                                onCheckedChange = { onUpdateConfig(config.copy(privacyMaskEnabled = it)) }
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PrivacyAuthSwitch(
+                                title = "安静免打扰时段收敛通知",
+                                desc = "在该时段内不主动发普通通知，不反复催促（当前 ${QuietHoursGuard.formatQuietRange(config.quietStartHour, config.quietEndHour)}）",
+                                checked = config.quietHoursEnabled,
+                                onCheckedChange = { onUpdateConfig(config.copy(quietHoursEnabled = it)) }
+                            )
+                            if (config.quietHoursEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = {
+                                        onUpdateConfig(config.copy(quietStartHour = (config.quietStartHour + 23) % 24))
+                                    }) { Text("开始-1h", fontSize = 11.sp, color = colors.cyan) }
+                                    Text("${config.quietStartHour}:00", fontSize = 12.sp, color = colors.textPrimary)
+                                    TextButton(onClick = {
+                                        onUpdateConfig(config.copy(quietStartHour = (config.quietStartHour + 1) % 24))
+                                    }) { Text("+1h", fontSize = 11.sp, color = colors.cyan) }
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        onUpdateConfig(config.copy(quietEndHour = (config.quietEndHour + 23) % 24))
+                                    }) { Text("结束-1h", fontSize = 11.sp, color = colors.cyan) }
+                                    Text("${config.quietEndHour}:00", fontSize = 12.sp, color = colors.textPrimary)
+                                    TextButton(onClick = {
+                                        onUpdateConfig(config.copy(quietEndHour = (config.quietEndHour + 1) % 24))
+                                    }) { Text("+1h", fontSize = 11.sp, color = colors.cyan) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = colors.surface),
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "已信任「以后都允许」的高危操作 (${config.trustedActionKeys.size})",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            if (config.trustedActionKeys.isEmpty()) {
+                                Text("暂无永久放行记录，敏感操作将始终先弹窗请博士确认。", fontSize = 12.sp, color = colors.textSecondary)
+                            } else {
+                                config.trustedActionKeys.forEach { key ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(key, fontSize = 12.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { onRemoveTrustedAction(key) }) {
+                                            Text("撤销", fontSize = 12.sp, color = colors.red)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyAuthSwitch(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = AppTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+            Text(desc, fontSize = 11.sp, color = colors.textSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

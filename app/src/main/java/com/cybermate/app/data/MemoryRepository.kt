@@ -61,18 +61,67 @@ class MemoryRepository(private val dir: File) {
     fun addMemory(
         content: String,
         category: MemoryCategory = MemoryCategory.FACT,
-        reason: String = ""
+        reason: String = "",
+        expiresAt: Long? = null
     ): MemoryItem {
+        val resolvedExpiry = expiresAt ?: if (category == MemoryCategory.EVENT) {
+            inferEventExpiryMillis(content)
+        } else {
+            null
+        }
         val item = MemoryItem(
             id = "mem_${UUID.randomUUID().toString().take(8)}",
             category = category,
             content = content.trim(),
-            reason = reason.trim()
+            reason = reason.trim(),
+            expiresAt = resolvedExpiry
         )
         val updated = listOf(item) + _memories.value
         _memories.value = updated
         persistMemories(updated)
         return item
+    }
+
+    @Synchronized
+    fun pruneExpiredMemories(nowMillis: Long = System.currentTimeMillis()): Int {
+        val current = _memories.value
+        val active = current.filterNot { it.isExpired(nowMillis) }
+        val removedCount = current.size - active.size
+        if (removedCount > 0) {
+            _memories.value = active
+            persistMemories(active)
+        }
+        return removedCount
+    }
+
+    @Synchronized
+    fun clearMemoriesOnly() {
+        _memories.value = emptyList()
+        if (memoryFile.exists()) memoryFile.delete()
+    }
+
+    fun exportAsMarkdown(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+        val p = _profile.value
+        return buildString {
+            appendLine("# CyberMate 用户画像与长期记忆导出")
+            appendLine()
+            appendLine("## 用户画像")
+            appendLine("- 称呼: ${p.nickname}")
+            appendLine("- 作息规律: ${p.sleepHabit}")
+            appendLine("- 兴趣爱好: ${p.interests}")
+            appendLine("- 偏好习惯: ${p.preferences}")
+            appendLine("- 常驻环境: ${p.frequentPlaces}")
+            appendLine("- 沟通风格: ${p.communicationStyle}")
+            appendLine("- 近期关注: ${p.recentFocus}")
+            appendLine()
+            appendLine("## 长期记忆 (${_memories.value.size} 条)")
+            _memories.value.forEach { m ->
+                val exp = m.expiresAt?.let { " | 过期时间: ${sdf.format(Date(it))}${if (m.isExpired()) "(已过期)" else ""}" }.orEmpty()
+                val r = if (m.reason.isNotBlank()) " | 依据: ${m.reason}" else ""
+                appendLine("- [${m.category.label}] ${m.content} (${sdf.format(Date(m.createdAt))}$r$exp)")
+            }
+        }.trim()
     }
 
     @Synchronized
@@ -215,7 +264,46 @@ class MemoryRepository(private val dir: File) {
     }
 
     companion object {
-        fun formatContextBlock(profile: UserProfile, memories: List<MemoryItem>): String {
+        fun inferEventExpiryMillis(
+            content: String,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long? {
+            val clean = content.trim()
+            val fullRegex = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})")
+            fullRegex.find(clean)?.let { m ->
+                val cal = java.util.Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(java.util.Calendar.YEAR, m.groupValues[1].toInt())
+                    set(java.util.Calendar.MONTH, m.groupValues[2].toInt().coerceIn(1, 12) - 1)
+                    set(java.util.Calendar.DAY_OF_MONTH, m.groupValues[3].toInt().coerceIn(1, 31))
+                    set(java.util.Calendar.HOUR_OF_DAY, m.groupValues[4].toInt().coerceIn(0, 23))
+                    set(java.util.Calendar.MINUTE, m.groupValues[5].toInt().coerceIn(0, 59))
+                    set(java.util.Calendar.SECOND, 0)
+                    add(java.util.Calendar.HOUR_OF_DAY, 2)
+                }
+                return cal.timeInMillis
+            }
+            val mdRegex = Regex("(\\d{1,2})-(\\d{1,2})\\s+(\\d{1,2}):(\\d{2})")
+            mdRegex.find(clean)?.let { m ->
+                val cal = java.util.Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(java.util.Calendar.MONTH, m.groupValues[1].toInt().coerceIn(1, 12) - 1)
+                    set(java.util.Calendar.DAY_OF_MONTH, m.groupValues[2].toInt().coerceIn(1, 31))
+                    set(java.util.Calendar.HOUR_OF_DAY, m.groupValues[3].toInt().coerceIn(0, 23))
+                    set(java.util.Calendar.MINUTE, m.groupValues[4].toInt().coerceIn(0, 59))
+                    set(java.util.Calendar.SECOND, 0)
+                    add(java.util.Calendar.HOUR_OF_DAY, 2)
+                }
+                return cal.timeInMillis
+            }
+            return null
+        }
+
+        fun formatContextBlock(
+            profile: UserProfile,
+            memories: List<MemoryItem>,
+            nowMillis: Long = System.currentTimeMillis()
+        ): String {
             val sb = StringBuilder()
             sb.appendLine("【用户画像 (USER_PROFILE)】")
             sb.appendLine("- 称呼: ${profile.nickname}")
@@ -225,9 +313,10 @@ class MemoryRepository(private val dir: File) {
             sb.appendLine("- 常驻地点/环境: ${profile.frequentPlaces}")
             sb.appendLine("- 沟通风格: ${profile.communicationStyle}")
             sb.appendLine("- 近期关注: ${profile.recentFocus}")
-            if (memories.isNotEmpty()) {
+            val activeMemories = memories.filterNot { it.isExpired(nowMillis) }
+            if (activeMemories.isNotEmpty()) {
                 sb.appendLine("\n【长期记忆 (MEMORY)】")
-                memories.take(25).forEach { item ->
+                activeMemories.take(25).forEach { item ->
                     sb.appendLine("- [${item.category.label}] ${item.content}")
                 }
             }

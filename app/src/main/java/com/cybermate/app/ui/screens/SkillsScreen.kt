@@ -61,7 +61,9 @@ fun SkillsScreen(
     skills: List<CustomSkill>,
     lessons: List<EvolutionLesson>,
     plans: List<AgentPlan> = emptyList(),
-    onCreateSkill: (name: String, desc: String, type: SkillType, schema: String, content: String) -> Unit,
+    verifyStatus: String? = null,
+    onCreateSkill: (name: String, desc: String, type: SkillType, schema: String, content: String, sampleParams: String, expectedKw: String) -> Unit,
+    onVerifySkill: (String) -> Unit = {},
     onDeleteSkill: (String) -> Unit,
     onRunSkillInChat: (prompt: String) -> Unit,
     onAddLesson: (LessonCategory, String) -> Unit,
@@ -157,6 +159,10 @@ fun SkillsScreen(
                                     Text("让搭子自造技能", fontSize = 12.sp, color = colors.cyan)
                                 }
                             }
+                            if (!verifyStatus.isNullOrBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(verifyStatus, fontSize = 12.sp, color = colors.cyan)
+                            }
                         }
                     }
                 }
@@ -203,8 +209,13 @@ fun SkillsScreen(
                                         }
                                     }
                                     Spacer(Modifier.height(2.dp))
+                                    val verifyBadge = when (skill.lastVerifyPassed) {
+                                        true -> " · ✅ 已验证"
+                                        false -> " · ❌ 验证失败"
+                                        null -> ""
+                                    }
                                     Text(
-                                        text = "${skill.type.label} · 已运行 ${skill.runCount} 次",
+                                        text = "${skill.type.label} · 已运行 ${skill.runCount} 次$verifyBadge",
                                         fontSize = 11.sp,
                                         color = colors.textSecondary
                                     )
@@ -247,7 +258,15 @@ fun SkillsScreen(
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("在对话中运行", fontSize = 12.sp)
+                                    Text("运行", fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    border = BorderStroke(1.dp, colors.green),
+                                    shape = RoundedCornerShape(10.dp),
+                                    onClick = { onVerifySkill(skill.id) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("验证用例", fontSize = 12.sp, color = colors.green)
                                 }
                                 OutlinedButton(
                                     border = BorderStroke(1.dp, colors.border),
@@ -257,7 +276,7 @@ fun SkillsScreen(
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("让搭子迭代优化", fontSize = 12.sp, color = colors.textPrimary)
+                                    Text("迭代", fontSize = 12.sp, color = colors.textPrimary)
                                 }
                             }
                         }
@@ -478,6 +497,8 @@ fun SkillsScreen(
         var type by remember { mutableStateOf(SkillType.HTTP_TEMPLATE) }
         var schema by remember { mutableStateOf("") }
         var content by remember { mutableStateOf("") }
+        var sampleParams by remember { mutableStateOf("") }
+        var expectedKw by remember { mutableStateOf("") }
 
         AlertDialog(
             containerColor = colors.surface,
@@ -522,6 +543,20 @@ fun SkillsScreen(
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = sampleParams,
+                        onValueChange = { sampleParams = it },
+                        label = { Text("验证用例参数 JSON（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = expectedKw,
+                        onValueChange = { expectedKw = it },
+                        label = { Text("验证预期包含关键词（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -529,7 +564,7 @@ fun SkillsScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                     enabled = name.isNotBlank() && content.isNotBlank(),
                     onClick = {
-                        onCreateSkill(name, desc.ifBlank { name }, type, schema, content)
+                        onCreateSkill(name, desc.ifBlank { name }, type, schema, content, sampleParams, expectedKw)
                         showCreateSkillDialog = false
                     }
                 ) { Text("保存技能") }

@@ -70,13 +70,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.cybermate.app.agent.ConfirmationDecision
+import com.cybermate.app.agent.PendingConfirmation
 import com.cybermate.app.data.AttachmentHelper
 import com.cybermate.app.data.DeviceSnapshot
 import com.cybermate.app.data.PreparedFile
 import com.cybermate.app.data.PreparedImage
 import com.cybermate.app.data.VoiceAssistantHelper
+import com.cybermate.app.model.AgentPlan
 import com.cybermate.app.model.AttachmentKind
 import com.cybermate.app.model.ChatMessage
+import com.cybermate.app.model.PlanStepStatus
 import kotlinx.coroutines.launch
 import com.cybermate.app.model.LessonCategory
 import com.cybermate.app.model.PetState
@@ -99,6 +103,14 @@ fun ChatScreen(
     streamingReasoning: String = "",
     liveProgress: String? = null,
     evolutionNotice: String? = null,
+    missingCriticalPermHint: String? = null,
+    onOpenPermissions: () -> Unit = {},
+    activePlan: AgentPlan? = null,
+    onTogglePausePlan: (AgentPlan) -> Unit = {},
+    onResumePlanInChat: (AgentPlan) -> Unit = {},
+    onCancelPlan: (AgentPlan) -> Unit = {},
+    pendingConfirmation: PendingConfirmation? = null,
+    onResolveConfirmation: (ConfirmationDecision) -> Unit = {},
     errorText: String?,
     showPetPanel: Boolean,
     onSend: (String, List<PreparedImage>, List<PreparedFile>) -> Unit,
@@ -122,6 +134,7 @@ fun ChatScreen(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var localMediaError by remember { mutableStateOf<String?>(null) }
     var isListening by remember { mutableStateOf(false) }
+    var expandPlanCard by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -235,6 +248,103 @@ fun ChatScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
+        if (!missingCriticalPermHint.isNullOrBlank()) {
+            Surface(
+                color = colors.red.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.red.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable { onOpenPermissions() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "⚠️ $missingCriticalPermHint",
+                        fontSize = 12.sp,
+                        color = colors.red,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("去开启", fontSize = 11.sp, color = colors.red, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (activePlan != null) {
+            val doneCount = activePlan.steps.count { it.status == PlanStepStatus.DONE }
+            val isPaused = activePlan.status == "PAUSED"
+            Surface(
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.cyan.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable { expandPlanCard = !expandPlanCard }
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "📋 ${activePlan.goal} ($doneCount/${activePlan.steps.size} 步 · ${if (isPaused) "已暂停" else "进行中"})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isPaused) "继续" else "暂停",
+                                fontSize = 11.sp,
+                                color = colors.cyan,
+                                modifier = Modifier.clickable { onTogglePausePlan(activePlan) }
+                            )
+                            if (isPaused) {
+                                Text(
+                                    text = "续跑",
+                                    fontSize = 11.sp,
+                                    color = colors.green,
+                                    modifier = Modifier.clickable { onResumePlanInChat(activePlan) }
+                                )
+                            }
+                            Text(
+                                text = "取消",
+                                fontSize = 11.sp,
+                                color = colors.red,
+                                modifier = Modifier.clickable { onCancelPlan(activePlan) }
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = expandPlanCard) {
+                        Column(
+                            modifier = Modifier.padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            activePlan.steps.forEach { step ->
+                                val stColor = when (step.status) {
+                                    PlanStepStatus.DONE -> colors.green
+                                    PlanStepStatus.FAILED -> colors.red
+                                    PlanStepStatus.IN_PROGRESS -> colors.cyan
+                                    else -> colors.textSecondary
+                                }
+                                Text(
+                                    text = "${step.index}. [${step.status.label}] ${step.title}${if (step.evidence.isNotBlank()) " · ${step.evidence}" else ""}",
+                                    fontSize = 11.sp,
+                                    color = stColor
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (!evolutionNotice.isNullOrBlank()) {
             Surface(
                 color = colors.purple.copy(alpha = 0.14f),
@@ -393,6 +503,59 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pendingConfirmation != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.5.dp, colors.amber),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "⚠️ ${pendingConfirmation.actionTitle}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.amber
+                    )
+                    Text(
+                        text = pendingConfirmation.detail,
+                        fontSize = 12.sp,
+                        color = colors.textPrimary,
+                        lineHeight = 17.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            onClick = { onResolveConfirmation(ConfirmationDecision.DENY) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("拒绝", color = colors.red, fontSize = 12.sp)
+                        }
+                        Button(
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.amber, contentColor = colors.onAccent),
+                            shape = RoundedCornerShape(10.dp),
+                            onClick = { onResolveConfirmation(ConfirmationDecision.ALLOW_ONCE) },
+                            modifier = Modifier.weight(1.2f)
+                        ) {
+                            Text("这次允许", fontSize = 12.sp)
+                        }
+                        Button(
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.green, contentColor = colors.onAccent),
+                            shape = RoundedCornerShape(10.dp),
+                            onClick = { onResolveConfirmation(ConfirmationDecision.ALLOW_ALWAYS) },
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Text("以后都允许", fontSize = 12.sp)
                         }
                     }
                 }

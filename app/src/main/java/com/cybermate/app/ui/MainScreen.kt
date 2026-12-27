@@ -72,6 +72,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cybermate.app.BuildConfig
 import com.cybermate.app.CyberMateApp
+import com.cybermate.app.agent.ConfirmationDecision
+import com.cybermate.app.data.AutomationDiagnostics
 import com.cybermate.app.data.PermissionHelper
 import com.cybermate.app.data.PreparedFile
 import com.cybermate.app.data.PreparedImage
@@ -137,17 +139,33 @@ fun MainScreen(app: CyberMateApp) {
     var isSending by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf<String?>(null) }
     var testStatus by remember { mutableStateOf<String?>(null) }
+    var verifyStatus by remember { mutableStateOf<String?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
+
+    fun computeCriticalPermHint(): String? {
+        val all = PermissionHelper.checkAll(context).associateBy { it.id }
+        val missing = mutableListOf<String>()
+        if (all["notification"]?.isGranted == false) missing.add("通知提醒")
+        if (all["exact_alarm"]?.isGranted == false) missing.add("精准闹钟")
+        if (all["accessibility"]?.isGranted == false) missing.add("无障碍服务")
+        if (all["notif_listener"]?.isGranted == false) missing.add("通知使用权")
+        return if (missing.isEmpty()) null else "以下权限未开启或已失效：${missing.joinToString("、")}"
+    }
+
     var missingPermCount by remember {
         mutableIntStateOf(PermissionHelper.checkAll(context).count { !it.isGranted })
+    }
+    var missingCriticalPermHint by remember {
+        mutableStateOf(computeCriticalPermHint())
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 missingPermCount = PermissionHelper.checkAll(context).count { !it.isGranted }
+                missingCriticalPermHint = computeCriticalPermHint()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -477,6 +495,28 @@ fun MainScreen(app: CyberMateApp) {
                         evolutionNotice = evolutionNotice,
                         errorText = chatError,
                         showPetPanel = showPetPanel,
+                        missingCriticalPermHint = missingCriticalPermHint,
+                        onOpenPermissions = { selectedTab = 4 },
+                        activePlan = plans.firstOrNull { it.status == "ACTIVE" || it.status == "PAUSED" },
+                        onTogglePausePlan = { plan ->
+                            val nextStatus = if (plan.status == "PAUSED") "ACTIVE" else "PAUSED"
+                            app.planRepository.setPlanStatus(plan.id, nextStatus)
+                        },
+                        onResumePlanInChat = { plan ->
+                            if (plan.status == "PAUSED") {
+                                app.planRepository.setPlanStatus(plan.id, "ACTIVE")
+                            }
+                            dispatchChatPrompt(
+                                "请继续推进任务计划「${plan.goal}」(plan_id=${plan.id}) 未完成的步骤，并在完成后调用 update_plan_step 给出客观回执。"
+                            )
+                        },
+                        onCancelPlan = { plan ->
+                            app.planRepository.setPlanStatus(plan.id, "CANCELLED")
+                        },
+                        pendingConfirmation = pendingConfirmation,
+                        onResolveConfirmation = { decision ->
+                            app.agentEngine.resolveConfirmation(decision)
+                        },
                         onSend = ::dispatchChatPrompt,
                         onStop = {
                             voiceHelper.stopSpeaking()
@@ -522,12 +562,23 @@ fun MainScreen(app: CyberMateApp) {
                             app.automationRepository.toggleRule(id, enabled)
                             app.automationRepository.getRule(id)?.let { app.scheduler.scheduleRule(it) }
                         },
-                        onRunNow = { id -> app.scheduler.runNow(id) },
+                        onRunNow = { id ->
+                            val rule = app.automationRepository.getRule(id)
+                            app.scheduler.runNow(id)
+                            val preflight = AutomationDiagnostics.runPreflight(context, config)
+                            if (rule != null) {
+                                "已派发「${rule.name}」立即试跑（请稍候在下方执行历史或通知栏查看结果）。\n${preflight.summaryText}"
+                            } else {
+                                preflight.summaryText
+                            }
+                        },
+                        onRunPreflight = { AutomationDiagnostics.runPreflight(context, config) },
+                        detectConflicts = { candidate -> app.automationRepository.detectConflicts(candidate) },
                         onDelete = { id ->
                             app.scheduler.cancelRule(id)
                             app.automationRepository.deleteRule(id)
                         },
-                        onCreateRule = { name, type, value, prompt, maxRuns, stopOnSuccess ->
+                        onCreateRule = { name, type, value, prompt, maxRuns, stopOnSuccess, maxRetries ->
                             val rule = AutomationRule(
                                 id = UUID.randomUUID().toString(),
                                 name = name,
@@ -536,7 +587,8 @@ fun MainScreen(app: CyberMateApp) {
                                 actionPrompt = prompt,
                                 enabled = true,
                                 maxRuns = maxRuns,
-                                stopOnSuccess = stopOnSuccess
+                                stopOnSuccess = stopOnSuccess,
+                                maxRetries = maxRetries
                             )
                             app.automationRepository.addRule(rule)
                             app.scheduler.scheduleRule(rule)
@@ -547,8 +599,23 @@ fun MainScreen(app: CyberMateApp) {
                         skills = skills,
                         lessons = lessons,
                         plans = plans,
-                        onCreateSkill = { name, desc, type, schema, content ->
-                            app.skillRepository.createOrUpdateSkill(name, desc, type, schema, content)
+                        verifyStatus = verifyStatus,
+                        onCreateSkill = { name, desc, type, schema, content, sampleParams, expectedKw ->
+                            app.skillRepository.createOrUpdateSkill(
+                                name = name,
+                                description = desc,
+                                type = type,
+                                parametersSchema = schema,
+                                content = content,
+                                sampleParamsJson = sampleParams,
+                                expectedKeyword = expectedKw
+                            )
+                        },
+                        onVerifySkill = { id ->
+                            verifyStatus = "正在执行验证用例..."
+                            scope.launch {
+                                verifyStatus = app.toolRegistry.verifySkillById(id)
+                            }
                         },
                         onDeleteSkill = { id -> app.skillRepository.deleteSkill(id) },
                         onRunSkillInChat = ::dispatchChatPrompt,
@@ -564,14 +631,34 @@ fun MainScreen(app: CyberMateApp) {
                         onSaveProfile = { updated ->
                             app.memoryRepository.updateProfile { updated }
                         },
+                        onUpdateField = { field, value, reason ->
+                            app.memoryRepository.updateProfileField(field, value, reason)
+                        },
                         onAddMemory = { content, cat ->
                             app.memoryRepository.addMemory(content, cat)
                         },
                         onDeleteMemory = { id ->
                             app.memoryRepository.deleteMemory(id)
+                        },
+                        onPruneExpiredMemories = {
+                            app.memoryRepository.pruneExpiredMemories()
+                        },
+                        onClearAllMemories = {
+                            app.memoryRepository.clearMemoriesOnly()
+                        },
+                        onExportMemories = {
+                            app.deviceHelper.setClipboardText(app.memoryRepository.exportAsMarkdown())
                         }
                     )
-                    4 -> PermissionsScreen()
+                    4 -> PermissionsScreen(
+                        config = config,
+                        onUpdateConfig = { newCfg ->
+                            scope.launch { app.settingsRepository.saveConfig(newCfg) }
+                        },
+                        onRemoveTrustedAction = { key ->
+                            scope.launch { app.settingsRepository.removeTrustedActionKey(key) }
+                        }
+                    )
                     else -> SettingsScreen(
                         config = config,
                         usageStats = usageStats,
@@ -697,23 +784,30 @@ fun MainScreen(app: CyberMateApp) {
         )
     }
 
-    pendingConfirmation?.let { confirm ->
-        AlertDialog(
-            containerColor = colors.surface,
-            onDismissRequest = { app.agentEngine.resolveConfirmation(false) },
-            title = { Text("⚠️ ${confirm.actionTitle}", color = colors.amber, fontSize = 16.sp) },
-            text = { Text(confirm.detail, color = colors.textPrimary, fontSize = 13.sp, lineHeight = 19.sp) },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.amber, contentColor = colors.onAccent),
-                    onClick = { app.agentEngine.resolveConfirmation(true) }
-                ) { Text("允许本次执行") }
-            },
-            dismissButton = {
-                TextButton(onClick = { app.agentEngine.resolveConfirmation(false) }) {
-                    Text("拒绝操作", color = colors.red)
+    if (selectedTab != 0) {
+        pendingConfirmation?.let { confirm ->
+            AlertDialog(
+                containerColor = colors.surface,
+                onDismissRequest = { app.agentEngine.resolveConfirmation(ConfirmationDecision.DENY) },
+                title = { Text("⚠️ ${confirm.actionTitle}", color = colors.amber, fontSize = 16.sp) },
+                text = { Text(confirm.detail, color = colors.textPrimary, fontSize = 13.sp, lineHeight = 19.sp) },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = { app.agentEngine.resolveConfirmation(ConfirmationDecision.ALLOW_ALWAYS) }
+                        ) { Text("以后都允许", color = colors.cyan) }
+                        Button(
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.amber, contentColor = colors.onAccent),
+                            onClick = { app.agentEngine.resolveConfirmation(ConfirmationDecision.ALLOW_ONCE) }
+                        ) { Text("这次允许") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { app.agentEngine.resolveConfirmation(ConfirmationDecision.DENY) }) {
+                        Text("拒绝操作", color = colors.red)
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.cybermate.app.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cybermate.app.model.ApiConfig
@@ -35,6 +36,10 @@ class SettingsRepository(private val context: Context) {
         val ALLOW_AGENT_READ_CLIPBOARD = booleanPreferencesKey("allow_agent_read_clipboard")
         val ALLOW_AGENT_READ_NOTIFICATIONS = booleanPreferencesKey("allow_agent_read_notifications")
         val TTS_AUTO_SPEAK = booleanPreferencesKey("tts_auto_speak")
+        val QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
+        val QUIET_START_HOUR = intPreferencesKey("quiet_start_hour")
+        val QUIET_END_HOUR = intPreferencesKey("quiet_end_hour")
+        val TRUSTED_ACTION_KEYS = stringPreferencesKey("trusted_action_keys")
     }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
@@ -46,6 +51,8 @@ class SettingsRepository(private val context: Context) {
         val themeMode = runCatching { ThemeMode.valueOf(themeModeName) }.getOrDefault(ThemeMode.SYSTEM)
         val themeSkinName = prefs[Keys.THEME_SKIN] ?: ThemeSkin.CLASSIC_MINIMAL.name
         val themeSkin = runCatching { ThemeSkin.valueOf(themeSkinName) }.getOrDefault(ThemeSkin.CLASSIC_MINIMAL)
+        val trustedRaw = prefs[Keys.TRUSTED_ACTION_KEYS].orEmpty()
+        val trustedKeys = trustedRaw.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         ApiConfig(
             baseUrl = prefs[Keys.BASE_URL] ?: "https://api.deepseek.com/v1",
             apiKey = SecretVault.decrypt(prefs[Keys.API_KEY] ?: ""),
@@ -62,7 +69,11 @@ class SettingsRepository(private val context: Context) {
             allowAgentReadScreen = prefs[Keys.ALLOW_AGENT_READ_SCREEN] ?: true,
             allowAgentReadClipboard = prefs[Keys.ALLOW_AGENT_READ_CLIPBOARD] ?: true,
             allowAgentReadNotifications = prefs[Keys.ALLOW_AGENT_READ_NOTIFICATIONS] ?: true,
-            ttsAutoSpeak = prefs[Keys.TTS_AUTO_SPEAK] ?: false
+            ttsAutoSpeak = prefs[Keys.TTS_AUTO_SPEAK] ?: false,
+            quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: true,
+            quietStartHour = (prefs[Keys.QUIET_START_HOUR] ?: 23).coerceIn(0, 23),
+            quietEndHour = (prefs[Keys.QUIET_END_HOUR] ?: 7).coerceIn(0, 23),
+            trustedActionKeys = trustedKeys
         )
     }
 
@@ -86,6 +97,26 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ALLOW_AGENT_READ_CLIPBOARD] = config.allowAgentReadClipboard
             prefs[Keys.ALLOW_AGENT_READ_NOTIFICATIONS] = config.allowAgentReadNotifications
             prefs[Keys.TTS_AUTO_SPEAK] = config.ttsAutoSpeak
+            prefs[Keys.QUIET_HOURS_ENABLED] = config.quietHoursEnabled
+            prefs[Keys.QUIET_START_HOUR] = config.quietStartHour.coerceIn(0, 23)
+            prefs[Keys.QUIET_END_HOUR] = config.quietEndHour.coerceIn(0, 23)
+            prefs[Keys.TRUSTED_ACTION_KEYS] = config.trustedActionKeys.joinToString("\n")
+        }
+    }
+
+    suspend fun addTrustedActionKey(key: String) {
+        val clean = key.trim()
+        if (clean.isEmpty()) return
+        val cur = getConfig()
+        if (clean !in cur.trustedActionKeys) {
+            saveConfig(cur.copy(trustedActionKeys = cur.trustedActionKeys + clean))
+        }
+    }
+
+    suspend fun removeTrustedActionKey(key: String) {
+        val cur = getConfig()
+        if (key in cur.trustedActionKeys) {
+            saveConfig(cur.copy(trustedActionKeys = cur.trustedActionKeys - key))
         }
     }
 }

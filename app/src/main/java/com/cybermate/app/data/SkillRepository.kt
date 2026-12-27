@@ -44,6 +44,8 @@ class SkillRepository(private val file: File) {
                 type = SkillType.HTTP_TEMPLATE,
                 parametersSchema = "city (城市拼音或英文，如 Beijing / Shanghai)",
                 content = "https://wttr.in/{{city}}?format=3&lang=zh",
+                sampleParamsJson = "{\"city\":\"Beijing\"}",
+                expectedKeyword = "Beijing",
                 runCount = 0,
                 version = 1,
                 createdAt = now,
@@ -57,6 +59,8 @@ class SkillRepository(private val file: File) {
                 type = SkillType.PROMPT_TOOL,
                 parametersSchema = "draft (原始草稿), tone (期望语气，如 礼貌委婉/轻松幽默)",
                 content = "请将以下消息草稿按照「{{tone}}」的语气润色，给出 2 个可直接复制发送的精简版本并说明各自适用场合：\n草稿：{{draft}}",
+                sampleParamsJson = "{\"draft\":\"我不去了\",\"tone\":\"礼貌委婉\"}",
+                expectedKeyword = "我不去了",
                 runCount = 0,
                 version = 1,
                 createdAt = now,
@@ -86,6 +90,8 @@ class SkillRepository(private val file: File) {
         type: SkillType,
         parametersSchema: String,
         content: String,
+        sampleParamsJson: String = "",
+        expectedKeyword: String = "",
         existingId: String? = null
     ): CustomSkill {
         val trimmedName = name.trim()
@@ -103,6 +109,8 @@ class SkillRepository(private val file: File) {
                 type = type,
                 parametersSchema = parametersSchema.trim(),
                 content = content.trim(),
+                sampleParamsJson = sampleParamsJson.trim().ifBlank { prev.sampleParamsJson },
+                expectedKeyword = expectedKeyword.trim().ifBlank { prev.expectedKeyword },
                 version = prev.version + 1,
                 updatedAt = now,
                 isBuiltInSample = false
@@ -115,6 +123,8 @@ class SkillRepository(private val file: File) {
                 type = type,
                 parametersSchema = parametersSchema.trim(),
                 content = content.trim(),
+                sampleParamsJson = sampleParamsJson.trim(),
+                expectedKeyword = expectedKeyword.trim(),
                 runCount = 0,
                 version = 1,
                 createdAt = now,
@@ -124,6 +134,20 @@ class SkillRepository(private val file: File) {
         }
         saveList(current)
         return saved
+    }
+
+    @Synchronized
+    fun recordVerification(id: String, passed: Boolean) {
+        val current = _skills.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = prev.copy(
+                lastVerifiedAt = System.currentTimeMillis(),
+                lastVerifyPassed = passed
+            )
+            saveList(current)
+        }
     }
 
     fun findByNameOrId(query: String): CustomSkill? {
