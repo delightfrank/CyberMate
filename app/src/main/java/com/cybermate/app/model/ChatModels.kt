@@ -43,7 +43,17 @@ data class ChatSession(
 data class ToolExecutionLog(
     val toolName: String,
     val arguments: String,
-    val result: String
+    val result: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val durationMs: Long = 0L,
+    val success: Boolean = true
+)
+
+@Serializable
+data class OpenAiUsageDto(
+    @SerialName("prompt_tokens") val promptTokens: Int = 0,
+    @SerialName("completion_tokens") val completionTokens: Int = 0,
+    @SerialName("total_tokens") val totalTokens: Int = 0
 )
 
 @Serializable
@@ -54,7 +64,8 @@ data class OpenAiMessageDto(
     @SerialName("tool_calls") val toolCalls: List<OpenAiToolCallDto>? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
     val name: String? = null,
-    @Transient val imageDataUrls: List<String> = emptyList()
+    @Transient val imageDataUrls: List<String> = emptyList(),
+    @Transient val usage: OpenAiUsageDto? = null
 )
 
 @Serializable
@@ -96,6 +107,7 @@ data class OpenAiChatRequest(
 data class OpenAiChatResponse(
     val id: String? = null,
     val choices: List<OpenAiChoiceDto> = emptyList(),
+    val usage: OpenAiUsageDto? = null,
     val error: OpenAiErrorDto? = null
 )
 
@@ -109,6 +121,7 @@ data class OpenAiChoiceDto(
 @Serializable
 data class OpenAiStreamChunkDto(
     val choices: List<OpenAiStreamChoiceDto> = emptyList(),
+    val usage: OpenAiUsageDto? = null,
     val error: OpenAiErrorDto? = null
 )
 

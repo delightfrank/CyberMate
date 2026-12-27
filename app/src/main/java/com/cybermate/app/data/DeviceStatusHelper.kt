@@ -1,6 +1,7 @@
 package com.cybermate.app.data
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,6 +19,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -32,7 +34,11 @@ data class DeviceSnapshot(
     val isCharging: Boolean,
     val isWifiConnected: Boolean,
     val mediaVolumePct: Int,
-    val currentTimeText: String
+    val currentTimeText: String,
+    val dndModeLabel: String = "正常",
+    val nextAlarmLabel: String = "无",
+    val screenBrightnessPct: Int = 50,
+    val ringerModeLabel: String = "响铃"
 )
 
 class DeviceStatusHelper(private val context: Context) {
@@ -54,9 +60,45 @@ class DeviceStatusHelper(private val context: Context) {
         val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         val volPct = (curVol * 100) / maxVol
+        val ringerLabel = when (am.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "静音"
+            AudioManager.RINGER_MODE_VIBRATE -> "振动"
+            else -> "响铃"
+        }
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val dndLabel = when (nm?.currentInterruptionFilter) {
+            NotificationManager.INTERRUPTION_FILTER_NONE -> "完全静音勿扰"
+            NotificationManager.INTERRUPTION_FILTER_PRIORITY -> "仅重要通知(勿扰中)"
+            NotificationManager.INTERRUPTION_FILTER_ALARMS -> "仅闹钟(勿扰中)"
+            else -> "关闭"
+        }
+
+        val alarmMgr = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val nextAlarm = runCatching { alarmMgr?.nextAlarmClock?.triggerTime }.getOrNull()
+        val nextAlarmText = if (nextAlarm != null && nextAlarm > 0L) {
+            SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(nextAlarm))
+        } else {
+            "无系统闹钟"
+        }
+
+        val rawBrightness = runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrDefault(128)
+        val brightnessPct = ((rawBrightness.coerceIn(0, 255) * 100) / 255)
 
         val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm (EEE)", Locale.CHINA).format(Date())
-        return DeviceSnapshot(pct, isCharging, isWifi, volPct, timeText)
+        return DeviceSnapshot(
+            batteryPct = pct,
+            isCharging = isCharging,
+            isWifiConnected = isWifi,
+            mediaVolumePct = volPct,
+            currentTimeText = timeText,
+            dndModeLabel = dndLabel,
+            nextAlarmLabel = nextAlarmText,
+            screenBrightnessPct = brightnessPct,
+            ringerModeLabel = ringerLabel
+        )
     }
 
     fun setMediaVolume(percent: Int): String {

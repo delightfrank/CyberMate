@@ -1,5 +1,7 @@
 package com.cybermate.app.accessibility
 
+import com.cybermate.app.security.PrivacyGuard
+
 data class ScreenNodeInfo(
     val index: Int = 0,
     val text: String,
@@ -13,6 +15,12 @@ data class ScreenNodeInfo(
     val bounds: String = ""
 )
 
+enum class RiskLevel {
+    SAFE,
+    REQUIRE_CONFIRMATION,
+    HARD_BLOCK
+}
+
 object ActionSafetyGuard {
     private val highRiskKeywords = listOf(
         "立即支付", "确认支付", "去支付", "付款", "转账", "确认转账",
@@ -20,13 +28,26 @@ object ActionSafetyGuard {
         "确认删除", "彻底删除", "卸载", "清除全部", "注销账号", "删除账号"
     )
 
-    fun isHighRiskAction(targetText: String, screenPackage: String = ""): String? {
+    fun classifyActionRisk(targetText: String, screenPackage: String = ""): Pair<RiskLevel, String?> {
+        if (screenPackage.isNotBlank() && PrivacyGuard.isSensitivePackage(screenPackage)) {
+            return RiskLevel.HARD_BLOCK to "安全护栏拦截（隐私硬拦截）：当前属于敏感金融/密码应用 ($screenPackage)，严禁自动操作。"
+        }
         val combined = "$targetText $screenPackage".trim()
         val matched = highRiskKeywords.firstOrNull { combined.contains(it, ignoreCase = true) }
         return if (matched != null) {
-            "安全护栏拦截：检测到高危敏感操作「$matched」，已暂停自动执行，请由你本人确认并手动完成。"
+            RiskLevel.REQUIRE_CONFIRMATION to "高危敏感操作「$matched」，需由你亲自确认后再执行。"
         } else {
-            null
+            RiskLevel.SAFE to null
+        }
+    }
+
+    fun isHighRiskAction(targetText: String, screenPackage: String = ""): String? {
+        val (level, reason) = classifyActionRisk(targetText, screenPackage)
+        return when (level) {
+            RiskLevel.SAFE -> null
+            RiskLevel.REQUIRE_CONFIRMATION ->
+                "安全护栏拦截：检测到${reason ?: "高危敏感操作"} 已暂停自动执行，请由你本人确认并手动完成。"
+            RiskLevel.HARD_BLOCK -> reason
         }
     }
 

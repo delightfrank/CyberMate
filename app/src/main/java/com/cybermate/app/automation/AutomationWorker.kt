@@ -46,12 +46,18 @@ class AutomationWorker(
         val result = app.agentEngine.runAutonomousTask(rule.actionPrompt)
         return if (result.isSuccess) {
             val summary = result.getOrNull().orEmpty().ifBlank { "执行完成" }
-            app.automationRepository.recordExecution(rule.id, rule.name, true, summary)
+            val autoDisabled = app.automationRepository.recordExecution(rule.id, rule.name, true, summary)
+            if (autoDisabled) app.scheduler.cancelRule(rule.id)
             Result.success()
         } else {
             val err = result.exceptionOrNull()?.message ?: "执行失败"
-            app.automationRepository.recordExecution(rule.id, rule.name, false, err)
-            Result.retry()
+            val autoDisabled = app.automationRepository.recordExecution(rule.id, rule.name, false, err)
+            if (autoDisabled) {
+                app.scheduler.cancelRule(rule.id)
+                Result.success()
+            } else {
+                Result.retry()
+            }
         }
     }
 

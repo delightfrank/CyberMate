@@ -8,6 +8,7 @@ import com.cybermate.app.model.OpenAiMessageDto
 import com.cybermate.app.model.OpenAiStreamChunkDto
 import com.cybermate.app.model.OpenAiToolCallDto
 import com.cybermate.app.model.OpenAiToolDefDto
+import com.cybermate.app.model.OpenAiUsageDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -55,8 +56,9 @@ class OpenAiClient {
                     throwTransientOrTerminal(response.code, raw)
                 }
                 val parsed = json.decodeFromString<OpenAiChatResponse>(raw)
-                parsed.choices.firstOrNull()?.message
+                val msg = parsed.choices.firstOrNull()?.message
                     ?: throw IllegalStateException("API 返回空结果: ${raw.take(200)}")
+                msg.copy(usage = parsed.usage)
             }
         }
     }
@@ -87,7 +89,7 @@ class OpenAiClient {
                         ?: throw IllegalStateException("API 返回空结果: ${raw.take(200)}")
                     msg.reasoningContent?.takeIf { it.isNotEmpty() }?.let(onReasoningDelta)
                     msg.content?.takeIf { it.isNotEmpty() }?.let(onContentDelta)
-                    return@use msg
+                    return@use msg.copy(usage = parsed.usage)
                 }
 
                 val accumulator = SseStreamAccumulator()
@@ -191,6 +193,7 @@ class OpenAiClient {
         private val contentBuf = StringBuilder()
         private val reasoningBuf = StringBuilder()
         private val toolBuilders = linkedMapOf<Int, ToolCallBuilder>()
+        private var usageDto: OpenAiUsageDto? = null
 
         private class ToolCallBuilder(
             var id: String = "",
@@ -200,6 +203,7 @@ class OpenAiClient {
         )
 
         fun ingest(chunk: OpenAiStreamChunkDto): Pair<String, String> {
+            chunk.usage?.let { usageDto = it }
             val delta = chunk.choices.firstOrNull()?.delta ?: return "" to ""
             delta.role?.takeIf { it.isNotBlank() }?.let { role = it }
 
@@ -240,7 +244,8 @@ class OpenAiClient {
                 role = role,
                 content = contentBuf.toString().ifEmpty { null },
                 reasoningContent = reasoningBuf.toString().ifEmpty { null },
-                toolCalls = mergedTools
+                toolCalls = mergedTools,
+                usage = usageDto
             )
         }
     }

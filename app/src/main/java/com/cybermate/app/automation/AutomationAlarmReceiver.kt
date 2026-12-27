@@ -13,7 +13,7 @@ class AutomationAlarmReceiver : BroadcastReceiver() {
         val rule = app.automationRepository.getRule(ruleId) ?: return
         if (!rule.enabled) return
 
-        // Schedule tomorrow's alarm immediately, then dispatch WorkManager execution.
+        // Only daily recurring alarms automatically reschedule for tomorrow; one-shot runs once.
         if (rule.triggerType == TriggerType.DAILY_TIME) {
             app.scheduler.scheduleRule(rule)
         }

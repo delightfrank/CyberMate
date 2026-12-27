@@ -83,6 +83,9 @@ import com.cybermate.app.model.PetState
 import com.cybermate.app.ui.components.CyberPetAvatar
 import com.cybermate.app.ui.components.MarkdownText
 import com.cybermate.app.ui.theme.AppTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ChatScreen(
@@ -883,10 +886,15 @@ private fun ChatGptMessageItem(
             }
 
             if (message.toolLogs.isNotEmpty()) {
+                val okCount = message.toolLogs.count { it.success }
+                val totalMs = message.toolLogs.sumOf { it.durationMs }
+                val allOk = okCount == message.toolLogs.size
+                val headerColor = if (allOk) colors.cyan else colors.amber
+                val sdf = remember { SimpleDateFormat("HH:mm:ss", Locale.CHINA) }
                 Spacer(Modifier.height(6.dp))
                 Surface(
                     color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(1.dp, if (allOk) colors.border else colors.amber.copy(alpha = 0.5f)),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.clickable { showTools = !showTools }
                 ) {
@@ -896,22 +904,24 @@ private fun ChatGptMessageItem(
                                 Icons.Default.Build,
                                 contentDescription = null,
                                 modifier = Modifier.size(12.dp),
-                                tint = colors.cyan
+                                tint = headerColor
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "已调用 ${message.toolLogs.size} 项本地/联网工具（${if (showTools) "收起" else "展开详情"}）",
+                                text = "${if (allOk) "✅" else "⚠️"} 客观执行回执：$okCount/${message.toolLogs.size} 项通过 · ${totalMs}ms（${if (showTools) "收起" else "展开详情"}）",
                                 fontSize = 11.sp,
-                                color = colors.cyan
+                                color = headerColor
                             )
                         }
                         AnimatedVisibility(visible = showTools) {
-                            Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 message.toolLogs.forEach { log ->
+                                    val statusIcon = if (log.success) "✅" else "❌"
+                                    val tStr = sdf.format(Date(log.timestamp))
                                     Text(
-                                        text = "• ${log.toolName}: ${log.result.take(140)}",
+                                        text = "$statusIcon [$tStr · ${log.durationMs}ms] ${log.toolName}: ${log.result.take(160)}",
                                         fontSize = 11.sp,
-                                        color = colors.textSecondary,
+                                        color = if (log.success) colors.textSecondary else colors.red,
                                         lineHeight = 16.sp
                                     )
                                 }

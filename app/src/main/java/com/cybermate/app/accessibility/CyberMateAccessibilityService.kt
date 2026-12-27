@@ -81,12 +81,24 @@ class CyberMateAccessibilityService : AccessibilityService() {
         return formatted to fp
     }
 
-    fun clickByNodeId(nodeId: Int): String {
+    fun describeNodeForRisk(nodeId: Int): Pair<String, String>? {
+        val node = lastCapturedNodes.firstOrNull { it.index == nodeId } ?: return null
+        val label = node.text.ifBlank { node.contentDesc }.ifBlank { node.resourceId }.ifBlank { "#$nodeId" }
+        return label to lastPackageName
+    }
+
+    fun currentActivePackage(): String =
+        rootInActiveWindow?.packageName?.toString().orEmpty().ifBlank { lastPackageName }
+
+    fun clickByNodeId(nodeId: Int, bypassConfirmation: Boolean = false): String {
         val node = lastCapturedNodes.firstOrNull { it.index == nodeId }
             ?: return "未找到编号 #$nodeId（当前缓存共 ${lastCapturedNodes.size} 个控件），请先调用 read_screen 刷新屏幕。"
 
         val label = node.text.ifBlank { node.contentDesc }.ifBlank { node.resourceId }.ifBlank { "#$nodeId" }
-        ActionSafetyGuard.isHighRiskAction(label, lastPackageName)?.let { return it }
+        val (riskLevel, riskMsg) = ActionSafetyGuard.classifyActionRisk(label, lastPackageName)
+        if (riskLevel == RiskLevel.HARD_BLOCK || (riskLevel == RiskLevel.REQUIRE_CONFIRMATION && !bypassConfirmation)) {
+            return ActionSafetyGuard.isHighRiskAction(label, lastPackageName) ?: riskMsg ?: "安全拦截"
+        }
 
         val root = rootInActiveWindow
         if (root != null) {
@@ -104,16 +116,22 @@ class CyberMateAccessibilityService : AccessibilityService() {
         return tapAt(node.centerX.toFloat(), node.centerY.toFloat(), labelHint = "#$nodeId「$label」")
     }
 
-    fun clickByText(queryText: String): String {
+    fun clickByText(queryText: String, bypassConfirmation: Boolean = false): String {
         val root = rootInActiveWindow ?: return "无法读取当前屏幕，请确认无障碍服务处于可用状态。"
         val pkg = root.packageName?.toString().orEmpty()
-        ActionSafetyGuard.isHighRiskAction(queryText, pkg)?.let { return it }
+        val (qLevel, qMsg) = ActionSafetyGuard.classifyActionRisk(queryText, pkg)
+        if (qLevel == RiskLevel.HARD_BLOCK || (qLevel == RiskLevel.REQUIRE_CONFIRMATION && !bypassConfirmation)) {
+            return ActionSafetyGuard.isHighRiskAction(queryText, pkg) ?: qMsg ?: "安全拦截"
+        }
 
         val target = findNodeByText(root, queryText)
             ?: return "当前屏幕上未找到包含「$queryText」的控件，建议调用 read_screen 后改用 click_node(node_id) 点击。"
 
         val label = target.text?.toString() ?: target.contentDescription?.toString() ?: queryText
-        ActionSafetyGuard.isHighRiskAction(label, pkg)?.let { return it }
+        val (lLevel, lMsg) = ActionSafetyGuard.classifyActionRisk(label, pkg)
+        if (lLevel == RiskLevel.HARD_BLOCK || (lLevel == RiskLevel.REQUIRE_CONFIRMATION && !bypassConfirmation)) {
+            return ActionSafetyGuard.isHighRiskAction(label, pkg) ?: lMsg ?: "安全拦截"
+        }
 
         var clickableNode: AccessibilityNodeInfo? = target
         while (clickableNode != null && !clickableNode.isClickable) {
